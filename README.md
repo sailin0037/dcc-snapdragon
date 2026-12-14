@@ -90,6 +90,8 @@ The Rust daemon polls the hardware histogram at up to 20 Hz and uses the dark an
 
 On the POCO F7 running HyperOS `OS3.0.303.0.WOLCNXM`, the display composer returned `UNSUPPORTED` for hardware histograms. Region brightness drove global and per-app profiles, blocked manual matrix writes while active, and restored the manual grade when disabled. Kelvin preview, timed rollback, grade replay and preset transfers also passed on that phone.
 
+The same F7 preserved the base matrix’s RGB gains while adapting, released the sampler on sleep, and started a fresh region session on wake. A temporary black-floor offset test on an unchanged scene returned the same median before, during and after the offset change. On this firmware and sampling path, the tested DCC matrix did not feed back into region brightness.
+
 ## Architecture
 
 The WebUI stages a 4 × 4 affine colour matrix. Its editor displays output channels as rows and input channels plus offset as columns. The root controller validates the 16 values and sends them in column-major order via `service call`.
