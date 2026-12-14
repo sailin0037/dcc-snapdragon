@@ -1,17 +1,19 @@
 <picture>
   <source media="(prefers-reduced-motion: no-preference)" srcset="docs/media/dcc-preview.gif" type="image/gif">
-  <img src="docs/media/dcc-preview.png" alt="DCC before-and-after illustration showing the same scene in default colour and with the Deep Black matrix applied">
+  <img src="docs/media/dcc-preview.png" alt="Default colour and DCC’s Deep Black grade compared on the same photograph of Vestrahorn">
 </picture>
+
+<sub>Vestrahorn photograph by <a href="https://unsplash.com/photos/vestrahorn-mountain-reflected-on-icelandic-beach-ruWkmt3nU58">Luca Micheli</a>, cropped and colour-graded for this preview.</sub>
 
 # Display colour controller (DCC)
 
 DCC is a KernelSU Next module by **sailin0037** for grading the display on rooted Snapdragon Android devices. Adjust contrast, black floor, saturation, colour temperature and RGB gain, then compare the result against default colour before applying it.
 
-**[Download DCC 1v](DCC_1v.zip?raw=true)** · [Installation](#install) · [Adaptive tone mapping](#adaptive-tone-mapping) · [Architecture](#architecture) · [Build from source](#build-from-source)
+**[Download DCC for KernelSU Next](https://github.com/sailin0037/dcc-snapdragon/releases/latest/download/DCC_1v.zip)** · [Installation](#install) · [Adaptive tone mapping](#adaptive-tone-mapping) · [Architecture](#architecture) · [Build from source](#build-from-source)
 
 ## Install
 
-1. On a rooted Snapdragon device, open **KernelSU Next Manager** and install [`DCC_1v.zip`](DCC_1v.zip?raw=true) from **Modules**.
+1. Download [`DCC_1v.zip`](https://github.com/sailin0037/dcc-snapdragon/releases/latest/download/DCC_1v.zip), then install it from **Modules** in **KernelSU Next Manager** on your rooted Snapdragon device.
 2. Check the compatibility result on the install screen and reboot.
 3. Open the **DCC** module’s **WebUI** in the manager.
 
