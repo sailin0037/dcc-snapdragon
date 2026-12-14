@@ -88,6 +88,10 @@ The foreground watcher stops the adaptive session when Android leaves its awake 
 
 The Rust daemon polls the hardware histogram at up to 20 Hz and uses the dark and bright quartiles. When it falls back, SurfaceFlinger sends a single median brightness value for a central area. The daemon receives no screenshots or pixel buffers and holds the last grade on static content. Both sources use time-based smoothing and rate-limited matrix updates. Device support and resource usage depend on the firmware. [Android 16 RegionSamplingThread](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/RegionSamplingThread.cpp)
 
+When region brightness stays below 0.003 for 400 ms, CATM fades back to the base grade even if no further callbacks arrive. Brightness above 0.005 brings the adaptive grade back gradually. With either source, DCC limits the adaptive RGB slopes uniformly when a neutral input at 85% would clip. The black-floor offset stays in place. A custom base grade and highly saturated colours can still clip.
+
+With CATM off and a steady mid-brightness scene, **Check sampling** can also test whether the region sampler sees DCC’s matrix. It reads the scene, applies a brief temporary lift, restores the original grade and checks the scene again. The result can be inconclusive if the scene changes or a callback times out.
+
 On the POCO F7 running HyperOS `OS3.0.303.0.WOLCNXM`, the display composer returned `UNSUPPORTED` for hardware histograms. Region brightness drove global and per-app profiles, blocked manual matrix writes while active, and restored the manual grade when disabled. Kelvin preview, timed rollback, grade replay and preset transfers also passed on that phone.
 
 The same F7 preserved the base matrix’s RGB gains while adapting, released the sampler on sleep, and started a fresh region session on wake. A temporary black-floor offset test on an unchanged scene returned the same median before, during and after the offset change. On this firmware and sampling path, the tested DCC matrix did not feed back into region brightness.

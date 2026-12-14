@@ -1,3 +1,58 @@
+use std::time::{Duration, Instant};
+
+pub const IDENTITY: [f32; 16] = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
+
+#[derive(Default)]
+pub struct BlackScreen {
+    since: Option<Instant>,
+    fade: u8,
+}
+
+impl BlackScreen {
+    pub fn observe(&mut self, median: f32, now: Instant) -> Option<f32> {
+        if median < 0.003 {
+            self.since.get_or_insert(now);
+        } else if median > 0.005 {
+            self.since = None;
+        }
+        self.since.is_none().then(|| median_density(median))
+    }
+
+    pub fn tick(&mut self, now: Instant) -> f32 {
+        match self.since {
+            Some(since) if now.duration_since(since) >= Duration::from_millis(400) => {
+                self.fade = (self.fade + 2).min(8);
+            }
+            None => self.fade = self.fade.saturating_sub(1),
+            _ => {}
+        }
+        1.0 - f32::from(self.fade) / 8.0
+    }
+}
+
+pub fn cap_highlights(mut matrix: [f32; 16]) -> [f32; 16] {
+    // Limit a neutral input at 85% while preserving black lift and RGB slope ratios.
+    let mut scale = 1.0_f32;
+    for row in 0..3 {
+        let slope = matrix[row] + matrix[row + 4] + matrix[row + 8];
+        if slope > 0.0 {
+            scale = scale.min(((1.0 - matrix[row + 12]) / (0.85 * slope)).clamp(0.0, 1.0));
+        }
+    }
+    for column in matrix.as_chunks_mut::<4>().0.iter_mut().take(3) {
+        for channel in &mut column[..3] {
+            *channel *= scale;
+        }
+    }
+    matrix
+}
+
+pub fn blend(base: [f32; 16], adaptive: [f32; 16], weight: f32) -> [f32; 16] {
+    std::array::from_fn(|i| base[i] * (1.0 - weight) + adaptive[i] * weight)
+}
+
 pub struct Profile {
     pub id: &'static str,
     floor: [f32; 2],
@@ -150,6 +205,43 @@ impl Grade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_screen_fades_without_another_sample_and_recovers_gradually() {
+        let mut guard = BlackScreen::default();
+        let start = Instant::now();
+        let grade = PROFILES[5].matrix(PROFILES[5].grade(1.0));
+        assert_eq!(guard.observe(0.0, start), None);
+        assert_eq!(guard.tick(start + Duration::from_millis(399)), 1.0);
+        for (tick, expected) in [0.75, 0.5, 0.25, 0.0].into_iter().enumerate() {
+            assert_eq!(
+                guard.tick(start + Duration::from_millis(400 + 50 * tick as u64)),
+                expected
+            );
+        }
+        let wake = start + Duration::from_secs(1);
+        assert_eq!(guard.observe(0.004, wake), None);
+        assert_eq!(blend(IDENTITY, grade, guard.tick(wake)), IDENTITY);
+        assert!(guard.observe(0.1, wake).is_some());
+        let fading = blend(IDENTITY, grade, guard.tick(wake));
+        assert_eq!(fading[12], grade[12] * 0.125);
+    }
+
+    #[test]
+    fn highlight_ceiling_preserves_offsets_and_scales_rgb_uniformly() {
+        for profile in &PROFILES[4..] {
+            let original = profile.matrix(profile.grade(1.0));
+            let limited = cap_highlights(original);
+            assert_eq!(limited[12..], original[12..]);
+            let scale = limited[0] / original[0];
+            assert!(scale < 1.0);
+            for row in 0..3 {
+                assert!((limited[row + 4] - original[row + 4] * scale).abs() < 1e-6);
+                let white = (limited[row] + limited[row + 4] + limited[row + 8]) * 0.85;
+                assert!(white + limited[row + 12] <= 1.000001);
+            }
+        }
+    }
 
     #[test]
     fn adaptive_layer_transforms_the_base_output_and_keeps_alpha() {

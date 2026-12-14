@@ -250,7 +250,7 @@ case "$op" in
         if read_catm_session && read_catm_ready; then
             case "$catm_source" in
                 histogram) printf '%s\n' 'CATM is receiving hardware histogram samples.'; exit ;;
-                region) printf '%s\n' 'CATM is receiving SurfaceFlinger region brightness samples.'; exit ;;
+                region) printf '%s\n' 'CATM is receiving SurfaceFlinger region brightness samples. Disable CATM to check matrix feedback.'; exit ;;
             esac
         fi
         mkdir -p "$state" || fail 'Cannot open DCC storage.'

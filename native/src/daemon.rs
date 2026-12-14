@@ -86,9 +86,7 @@ impl Sampling {
                     sampler.refresh_bounds()?;
                     *checked = Instant::now();
                 }
-                Ok(sampler
-                    .sample(Duration::from_millis(200))
-                    .map(tone::median_density))
+                Ok(sampler.sample(PERIOD))
             }
         }
     }
@@ -118,16 +116,12 @@ fn probe(directory: &Path) -> Result<()> {
             continue;
         }
         if reading?.is_some() {
-            println!(
-                "{}",
-                match sampling {
-                    Sampling::Histogram(_) =>
-                        "Hardware sampling verified with an HSV Value histogram.",
-                    Sampling::Region { .. } =>
-                        "SurfaceFlinger region sampling verified with median brightness.",
-                }
-            );
-            return Ok(());
+            if matches!(sampling, Sampling::Histogram(_)) {
+                println!("Hardware sampling verified with an HSV Value histogram.");
+                return Ok(());
+            }
+            drop(sampling);
+            return feedback_probe(directory);
         }
         if started.elapsed() > Duration::from_secs(2) && matches!(sampling, Sampling::Histogram(_))
         {
@@ -170,6 +164,109 @@ fn read_base(path: &Path) -> Result<Option<[f32; 16]>> {
         return Err("The manual grade must be a finite affine matrix".into());
     }
     Ok(Some(matrix))
+}
+
+struct FeedbackRestore<'a> {
+    service: &'a MatrixService,
+    original: Option<[f32; 16]>,
+    changed: bool,
+}
+
+impl FeedbackRestore<'_> {
+    fn restore(&mut self) -> Result<()> {
+        if self.changed {
+            self.service.restore(self.original)?;
+            self.changed = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FeedbackRestore<'_> {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+fn fresh_median(deadline: Instant) -> Result<Option<f32>> {
+    if STOPPING.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let sampler = RegionSampler::open()?;
+    Ok(sampler.sample(deadline.saturating_duration_since(Instant::now())))
+}
+
+fn feedback_probe(directory: &Path) -> Result<()> {
+    const VERIFIED: &str = "SurfaceFlinger region sampling verified.";
+    const WINDOW: Duration = Duration::from_millis(600);
+    const SETTLE: Duration = Duration::from_millis(120);
+    let lock = lock_file(&directory.join(".matrix-lock"))?;
+    if lock.try_lock().is_err()
+        || directory.join("trial").exists()
+        || directory.join("catm-session").exists()
+    {
+        println!("{VERIFIED} Disable CATM or end the preview to check matrix feedback.");
+        return Ok(());
+    }
+    let deadline = Instant::now() + WINDOW;
+    let time_out = || {
+        println!("{VERIFIED} Matrix feedback check inconclusive because fresh samples timed out.")
+    };
+    let Some(first) = fresh_median(deadline)? else {
+        time_out();
+        return Ok(());
+    };
+    let Some(l0) = fresh_median(deadline)? else {
+        time_out();
+        return Ok(());
+    };
+    if !(0.05..=0.80).contains(&l0) {
+        println!("{VERIFIED} Matrix feedback check needs a mid-brightness scene.");
+        return Ok(());
+    }
+    if (first - l0).abs() > 0.025 {
+        println!("{VERIFIED} Matrix feedback check inconclusive because the scene changed.");
+        return Ok(());
+    }
+    if STOPPING.load(Ordering::Relaxed) {
+        return Err("Display sampling check stopped".into());
+    }
+    let mut matrix_path = directory.join("effective");
+    if !matrix_path.exists() {
+        matrix_path = directory.join("baseline");
+    }
+    let original = read_base(&matrix_path)?;
+    let service = MatrixService::open()?;
+    let mut elevated = original.unwrap_or(tone::IDENTITY);
+    for offset in &mut elevated[12..15] {
+        *offset += 0.08;
+    }
+    let mut guard = FeedbackRestore {
+        service: &service,
+        original,
+        changed: true,
+    };
+    service.apply(elevated)?;
+    thread::sleep(SETTLE);
+    let l1 = fresh_median(Instant::now() + WINDOW);
+    guard.restore()?;
+    let Some(l1) = l1? else {
+        time_out();
+        return Ok(());
+    };
+    thread::sleep(SETTLE);
+    let Some(l2) = fresh_median(Instant::now() + WINDOW)? else {
+        time_out();
+        return Ok(());
+    };
+    if (l2 - l0).abs() > 0.025 || l0 - l1 > 0.025 {
+        println!("{VERIFIED} Matrix feedback check inconclusive because the scene changed.");
+    } else if l1 - l0 > 0.035 {
+        println!("{VERIFIED} Matrix feedback detected ({l0:.3} → {l1:.3} → {l2:.3}).");
+    } else {
+        println!("{VERIFIED} No matrix feedback detected ({l0:.3} → {l1:.3} → {l2:.3}).");
+    }
+    Ok(())
 }
 
 impl Session<'_> {
@@ -216,6 +313,8 @@ impl Session<'_> {
         let mut sampling = Sampling::open()?;
         let mut smoothed = None;
         let mut applied: Option<Grade> = None;
+        let mut black = tone::BlackScreen::default();
+        let mut last_weight = 1.0;
         let mut last_sample = Instant::now();
         let mut heartbeat = last_sample;
         let mut next = last_sample;
@@ -237,29 +336,37 @@ impl Session<'_> {
             }
             let mut update = None;
             let first_sample = !received;
-            if let Some(density) = sample? {
+            if let Some(reading) = sample? {
                 let periods = now.duration_since(last_sample).as_secs_f32() / PERIOD.as_secs_f32();
-                let density =
-                    tone::smooth(smoothed.unwrap_or(density), density, profile.alpha, periods);
-                smoothed = Some(density);
                 last_sample = now;
                 received = true;
-                let target = profile.grade(density);
-                update = applied.map_or(Some(target), |previous| target.update_from(previous));
+                let density = match sampling {
+                    Sampling::Histogram(_) => Some(reading),
+                    Sampling::Region { .. } => black.observe(reading, now),
+                };
+                if let Some(density) = density {
+                    let density =
+                        tone::smooth(smoothed.unwrap_or(density), density, profile.alpha, periods);
+                    smoothed = Some(density);
+                    let target = profile.grade(density);
+                    update = applied.map_or(Some(target), |previous| target.update_from(previous));
+                }
             } else if !received && now.duration_since(last_sample) > Duration::from_secs(3) {
                 return Err("SurfaceFlinger returned no region brightness samples".into());
             }
             // The region listener can stay quiet on static content while remaining registered.
             let publish = received
                 && (first_sample || now.duration_since(heartbeat) >= Duration::from_secs(1));
-            if update.is_some() || publish {
+            let weight = black.tick(now);
+            let matrix_changed = update.is_some() || (weight != last_weight && applied.is_some());
+            if matrix_changed || publish {
                 let lock = lock_file(&self.directory.join(".matrix-lock"))?;
                 lock.lock()
                     .map_err(|error| format!("Cannot lock DCC matrix state ({error})"))?;
                 if !self.current() {
                     return Ok(());
                 }
-                if let Some(grade) = update {
+                if matrix_changed && let Some(grade) = update.or(applied) {
                     let matrix = match base {
                         Some(base) => grade.layer_over(base),
                         None => profile.matrix(grade),
@@ -267,7 +374,16 @@ impl Session<'_> {
                     if matrix.iter().any(|value| !value.is_finite()) {
                         return Err("The adaptive grade would overflow the manual matrix".into());
                     }
-                    service.apply(matrix)?;
+                    if weight == 0.0 {
+                        service.restore(base)?;
+                    } else {
+                        let limited = tone::cap_highlights(matrix);
+                        service.apply(tone::blend(
+                            base.unwrap_or(tone::IDENTITY),
+                            limited,
+                            weight,
+                        ))?;
+                    }
                     applied = Some(grade);
                 }
                 if publish {
@@ -275,6 +391,7 @@ impl Session<'_> {
                     heartbeat = now;
                 }
             }
+            last_weight = weight;
             let remaining = next.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 next = Instant::now();

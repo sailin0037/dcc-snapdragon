@@ -541,11 +541,17 @@ impl MatrixService {
     }
 
     pub fn apply(&self, matrix: [f32; 16]) -> Result<()> {
+        self.restore(Some(matrix))
+    }
+
+    pub fn restore(&self, matrix: Option<[f32; 16]>) -> Result<()> {
         self.0
             .call(CLIENT_MATRIX, |p| unsafe {
-                check(AParcel_writeInt32(p.0, 1))?;
-                for value in matrix {
-                    check(AParcel_writeFloat(p.0, value))?;
+                check(AParcel_writeInt32(p.0, i32::from(matrix.is_some())))?;
+                if let Some(matrix) = matrix {
+                    for value in matrix {
+                        check(AParcel_writeFloat(p.0, value))?;
+                    }
                 }
                 Ok(())
             })
