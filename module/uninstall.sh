@@ -7,5 +7,5 @@ rm -f "$dir/app-profiles-enabled" "$dir/app-profiles-paused" "$dir/app-profiles"
     "$dir/runtime-boot" "$dir/baseline" "$dir/effective" "$dir/trial" \
     "$dir/foreground" "$dir/app-active" "$dir/.matrix-lock" "$dir/.presets-lock" \
     "$dir/.profile-worker-lock" "$dir/catm-config" "$dir/catm-session" "$dir/catm-ready" \
-    "$dir/catm-error" "$dir/.catm-sampler-lock"
+    "$dir/catm-error" "$dir/catm-blocked" "$dir/.catm-sampler-lock"
 rmdir "$dir" 2>/dev/null || :

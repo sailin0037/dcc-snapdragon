@@ -86,6 +86,11 @@ pub fn smooth(previous: f32, density: f32, alpha: f32, periods: f32) -> f32 {
     previous + weight * (density - previous)
 }
 
+pub fn median_density(median: f32) -> f32 {
+    let darkness = 1.0 - median;
+    darkness * darkness
+}
+
 impl Profile {
     pub fn grade(&self, density: f32) -> Grade {
         let position = ((density - 0.10) / 0.75).clamp(0.0, 1.0);
@@ -142,6 +147,9 @@ mod tests {
         assert_eq!(shadow_density(&[10, 0, 0, 10]), Some(0.25));
         assert_eq!(shadow_density(&[0, 0, 0, 10]), Some(0.0));
         assert!(shadow_density(&[0, 0, 0]).is_none());
+        assert_eq!(median_density(0.0), 1.0);
+        assert_eq!(median_density(0.5), 0.25);
+        assert_eq!(median_density(1.0), 0.0);
     }
 
     #[test]

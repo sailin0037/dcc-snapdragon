@@ -773,7 +773,7 @@ function setManualLock(locked) {
 
 async function readCatm() {
   const [line, error] = (await rootCommand("catm-status")).split("\n");
-  const [mode, global, phase, scope, profile] = line.split(" ");
+  const [mode, global, phase, scope, profile, source] = line.split(" ");
   if (!["on", "off"].includes(mode) || !["idle", "starting", "active", "error"].includes(phase) ||
       (global !== "-" && !adaptiveProfiles.has(global)) ||
       ((phase === "active" || phase === "starting") &&
@@ -795,7 +795,9 @@ async function readCatm() {
     ? (phase === "starting" ? "Starting CATM" : "Manual controls locked") + " · " + adaptiveProfiles.get(profile)
     : "";
   if (lock.textContent !== message) lock.textContent = message;
+  const sourceLabel = source === "region" ? "SurfaceFlinger region brightness" : "Hardware histogram";
   const feedback = phase === "error" ? (error || "Adaptive sampling stopped.")
+    : phase === "active" && ["region", "histogram"].includes(source) ? "Source · " + sourceLabel
     : locked ? message : catmEnabled ? "CATM is waiting for an eligible app." : "";
   if (element("catm-state").textContent !== feedback) status("catm-state", feedback, phase === "error");
 }

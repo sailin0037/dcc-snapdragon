@@ -1,6 +1,6 @@
 id=dcc
 name=Display colour controller for Snapdragon chip (DCC)
 version=1v
-versionCode=11
+versionCode=12
 author=sailin0037
 description=Edit SurfaceFlinger colour grades with Kelvin control, timed preview, and optional adaptive per-app tone mapping.

@@ -1,4 +1,4 @@
-use crate::surface::{MatrixService, Result, Sampler};
+use crate::surface::{Error, MatrixService, RegionSampler, Result, Sampler};
 use crate::tone::{self, Grade, PROFILES, Profile};
 use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
@@ -24,7 +24,7 @@ fn lock_file(path: &Path) -> Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|error| format!("Cannot open {} ({error})", path.display()))
+        .map_err(|error| format!("Cannot open {} ({error})", path.display()).into())
 }
 
 fn clock(id: libc::clockid_t) -> Result<libc::timespec> {
@@ -43,23 +43,101 @@ fn recent_timestamp() -> Result<i64> {
     Ok((time.tv_sec * 1_000_000_000 + time.tv_nsec).saturating_sub(500_000_000))
 }
 
+enum Sampling {
+    Histogram(Sampler),
+    Region {
+        sampler: RegionSampler,
+        checked: Instant,
+    },
+}
+
+impl Sampling {
+    fn open() -> Result<Self> {
+        match Sampler::open() {
+            Ok(sampler) => Ok(Self::Histogram(sampler)),
+            Err(histogram) => Self::region().map_err(|region| {
+                Error::SamplingUnavailable(format!(
+                    "The hardware histogram and region sampling are unavailable ({histogram}, {region}). Manual grading is available."
+                ))
+            }),
+        }
+    }
+
+    fn region() -> Result<Self> {
+        Ok(Self::Region {
+            sampler: RegionSampler::open()?,
+            checked: Instant::now(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Histogram(_) => "histogram",
+            Self::Region { .. } => "region",
+        }
+    }
+
+    fn sample(&mut self) -> Result<Option<f32>> {
+        match self {
+            Self::Histogram(sampler) => sampler.sample(recent_timestamp()?),
+            Self::Region { sampler, checked } => {
+                if checked.elapsed() >= Duration::from_secs(1) {
+                    sampler.refresh_bounds()?;
+                    *checked = Instant::now();
+                }
+                Ok(sampler
+                    .sample(Duration::from_millis(200))
+                    .map(tone::median_density))
+            }
+        }
+    }
+
+    fn use_region(self) -> Result<Self> {
+        drop(self);
+        Self::region().map_err(|error| {
+            Error::SamplingUnavailable(format!(
+                "Region sampling is unavailable after the hardware histogram stopped ({error}). Manual grading is available."
+            ))
+        })
+    }
+}
+
 fn probe(directory: &Path) -> Result<()> {
     let lease = lock_file(&directory.join(".catm-sampler-lock"))?;
     lease
         .try_lock()
         .map_err(|_| "The DCC sampler is busy. Disable CATM before testing.")?;
-    let mut sampler = Sampler::open()?;
-    for _ in 0..30 {
-        if STOPPING.load(Ordering::Relaxed) {
-            break;
+    let mut sampling = Sampling::open()?;
+    let mut started = Instant::now();
+    while !STOPPING.load(Ordering::Relaxed) {
+        let reading = sampling.sample();
+        if matches!(sampling, Sampling::Histogram(_)) && reading.is_err() {
+            sampling = sampling.use_region()?;
+            started = Instant::now();
+            continue;
         }
-        if sampler.sample(recent_timestamp()?)?.is_some() {
-            println!("Hardware sampling verified with an HSV Value histogram.");
+        if reading?.is_some() {
+            println!(
+                "{}",
+                match sampling {
+                    Sampling::Histogram(_) =>
+                        "Hardware sampling verified with an HSV Value histogram.",
+                    Sampling::Region { .. } =>
+                        "SurfaceFlinger region sampling verified with median brightness.",
+                }
+            );
             return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(2) && matches!(sampling, Sampling::Histogram(_))
+        {
+            sampling = sampling.use_region()?;
+            started = Instant::now();
+        } else if started.elapsed() > Duration::from_secs(3) {
+            return Err("SurfaceFlinger returned no region brightness samples. Keep the display awake and try again.".into());
         }
         thread::sleep(PERIOD);
     }
-    Err("No usable HSV Value histogram was received".into())
+    Err("Display sampling check stopped".into())
 }
 
 struct Session<'a> {
@@ -77,15 +155,15 @@ impl Session<'_> {
                 .is_ok_and(|value| value.split_ascii_whitespace().next() == Some(self.token))
     }
 
-    fn publish_ready(&self) -> Result<()> {
+    fn publish_ready(&self, source: &str) -> Result<()> {
         let pending = self.directory.join(format!(".catm-ready-{}", self.token));
         let uptime = clock(libc::CLOCK_BOOTTIME)?.tv_sec;
-        let result = fs::write(&pending, format!("{} {uptime}\n", self.token))
+        let result = fs::write(&pending, format!("{} {uptime} {source}\n", self.token))
             .and_then(|()| fs::rename(&pending, self.directory.join("catm-ready")));
         if result.is_err() {
             let _ = fs::remove_file(pending);
         }
-        result.map_err(|error| format!("Cannot publish adaptive state ({error})"))
+        result.map_err(|error| format!("Cannot publish adaptive state ({error})").into())
     }
 
     fn adapt(&self, profile: &Profile) -> Result<()> {
@@ -108,44 +186,60 @@ impl Session<'_> {
             return Ok(());
         }
         let service = MatrixService::open()?;
-        let mut sampler = Sampler::open()?;
+        let mut sampling = Sampling::open()?;
         let mut smoothed = None;
         let mut applied: Option<Grade> = None;
         let mut last_sample = Instant::now();
         let mut heartbeat = last_sample;
         let mut next = last_sample;
+        let mut received = false;
         while self.current() {
             next += PERIOD;
-            let sample = sampler.sample(recent_timestamp()?)?;
+            let sample = sampling.sample();
             let now = Instant::now();
-            if let Some(density) = sample {
+            if matches!(sampling, Sampling::Histogram(_))
+                && (sample.is_err()
+                    || matches!(sample, Ok(None))
+                        && now.duration_since(last_sample) > Duration::from_secs(2))
+            {
+                sampling = sampling.use_region()?;
+                last_sample = now;
+                smoothed = None;
+                received = false;
+                continue;
+            }
+            let mut update = None;
+            let first_sample = !received;
+            if let Some(density) = sample? {
                 let periods = now.duration_since(last_sample).as_secs_f32() / PERIOD.as_secs_f32();
                 let density =
                     tone::smooth(smoothed.unwrap_or(density), density, profile.alpha, periods);
                 smoothed = Some(density);
                 last_sample = now;
+                received = true;
                 let target = profile.grade(density);
-                let update = applied.map_or(Some(target), |previous| target.update_from(previous));
-                let publish =
-                    applied.is_none() || now.duration_since(heartbeat) >= Duration::from_secs(1);
-                if update.is_some() || publish {
-                    let lock = lock_file(&self.directory.join(".matrix-lock"))?;
-                    lock.lock()
-                        .map_err(|error| format!("Cannot lock DCC matrix state ({error})"))?;
-                    if !self.current() {
-                        return Ok(());
-                    }
-                    if let Some(grade) = update {
-                        service.apply(profile.matrix(grade))?;
-                        applied = Some(grade);
-                    }
-                    if publish {
-                        self.publish_ready()?;
-                        heartbeat = now;
-                    }
+                update = applied.map_or(Some(target), |previous| target.update_from(previous));
+            } else if !received && now.duration_since(last_sample) > Duration::from_secs(3) {
+                return Err("SurfaceFlinger returned no region brightness samples".into());
+            }
+            // The region listener can stay quiet on static content while remaining registered.
+            let publish = received
+                && (first_sample || now.duration_since(heartbeat) >= Duration::from_secs(1));
+            if update.is_some() || publish {
+                let lock = lock_file(&self.directory.join(".matrix-lock"))?;
+                lock.lock()
+                    .map_err(|error| format!("Cannot lock DCC matrix state ({error})"))?;
+                if !self.current() {
+                    return Ok(());
                 }
-            } else if now.duration_since(last_sample) > Duration::from_secs(2) {
-                return Err("The display stopped returning usable HSV Value samples".into());
+                if let Some(grade) = update {
+                    service.apply(profile.matrix(grade))?;
+                    applied = Some(grade);
+                }
+                if publish {
+                    self.publish_ready(sampling.name())?;
+                    heartbeat = now;
+                }
             }
             let remaining = next.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

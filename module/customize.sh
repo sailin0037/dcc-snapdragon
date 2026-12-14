@@ -12,7 +12,8 @@ dcc_qualcomm() {
 }
 
 dcc_snapdragon_device() {
-    for dcc_node in /sys/devices/soc0/family /sys/bus/soc/devices/soc0/family +        /sys/devices/soc0/machine /sys/bus/soc/devices/soc0/machine; do
+    for dcc_node in /sys/devices/soc0/family /sys/bus/soc/devices/soc0/family \
+        /sys/devices/soc0/machine /sys/bus/soc/devices/soc0/machine; do
         dcc_soc=$(cat "$dcc_node" 2>/dev/null) || continue
         if dcc_qualcomm "$(dcc_lower "$dcc_soc")"; then
             dcc_match='Kernel SoC'

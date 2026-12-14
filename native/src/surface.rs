@@ -1,18 +1,49 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::fmt;
 use std::ptr::{NonNull, null_mut};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 // Android 16 android.gui.ISurfaceComposer defines these offsets from FIRST_CALL_TRANSACTION.
 const PHYSICAL_IDS: u32 = 6;
 const PHYSICAL_TOKEN: u32 = 7;
+const DISPLAY_STATE: u32 = 11;
 const SAMPLE_ATTRIBUTES: u32 = 35;
 const ENABLE_SAMPLING: u32 = 36;
 const DISPLAY_SAMPLE: u32 = 37;
+const ADD_REGION_LISTENER: u32 = 40;
+const REMOVE_REGION_LISTENER: u32 = 41;
 const CLIENT_MATRIX: u32 = 1015;
 const HSV_888: i32 = 0x37;
 const HSV_VALUE: i8 = 1 << 2;
 const SAMPLE_FRAMES: i64 = 10;
 
-pub type Result<T> = std::result::Result<T, String>;
+pub enum Error {
+    Operation(String),
+    SamplingUnavailable(String),
+}
+
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::Operation(message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Self {
+        Self::Operation(message.into())
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Operation(message) | Self::SamplingUnavailable(message) => message.fmt(formatter),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[link(name = "binder_ndk")]
 unsafe extern "C" {
@@ -23,6 +54,8 @@ unsafe extern "C" {
         transact: extern "C" fn(*mut c_void, u32, *const c_void, *mut c_void) -> c_int,
     ) -> *mut c_void;
     fn AIBinder_associateClass(binder: *mut c_void, class: *const c_void) -> bool;
+    fn AIBinder_new(class: *const c_void, data: *mut c_void) -> *mut c_void;
+    fn AIBinder_getUserData(binder: *mut c_void) -> *mut c_void;
     fn AIBinder_decStrong(binder: *mut c_void);
     fn AIBinder_prepareTransaction(binder: *mut c_void, input: *mut *mut c_void) -> c_int;
     fn AIBinder_transact(
@@ -42,6 +75,7 @@ unsafe extern "C" {
     fn AParcel_readInt32(parcel: *const c_void, value: *mut i32) -> c_int;
     fn AParcel_readInt64(parcel: *const c_void, value: *mut i64) -> c_int;
     fn AParcel_readByte(parcel: *const c_void, value: *mut i8) -> c_int;
+    fn AParcel_readFloat(parcel: *const c_void, value: *mut f32) -> c_int;
     fn AParcel_readStrongBinder(parcel: *const c_void, value: *mut *mut c_void) -> c_int;
     fn AParcel_readInt64Array(
         parcel: *const c_void,
@@ -60,7 +94,7 @@ fn check(code: c_int) -> Result<()> {
     if code == 0 {
         Ok(())
     } else {
-        Err(format!("Binder status {code}"))
+        Err(format!("Binder status {code}").into())
     }
 }
 
@@ -99,7 +133,8 @@ impl Binder {
             return Err(format!(
                 "{} has an unexpected Binder descriptor",
                 service.to_string_lossy()
-            ));
+            )
+            .into());
         }
         Ok(binder)
     }
@@ -130,6 +165,18 @@ impl Binder {
         reply.status()?;
         Ok(reply)
     }
+
+    fn display(&self) -> Result<Binder> {
+        let mut ids = Vec::new();
+        self.aidl(PHYSICAL_IDS, |_| Ok(()))?.array(&mut ids)?;
+        let [id] = ids.as_slice() else {
+            return Err("CATM requires exactly one connected physical display".into());
+        };
+        self.aidl(PHYSICAL_TOKEN, |p| unsafe {
+            check(AParcel_writeInt64(p.0, *id))
+        })?
+        .binder()
+    }
 }
 
 struct Parcel(*mut c_void);
@@ -156,9 +203,7 @@ impl Parcel {
             if exception == 0 {
                 Ok(())
             } else {
-                Err(format!(
-                    "AIDL exception {exception}, service error {service}"
-                ))
+                Err(format!("AIDL exception {exception}, service error {service}").into())
             }
         }
     }
@@ -235,27 +280,20 @@ pub struct Sampler {
 impl Sampler {
     pub fn open() -> Result<Self> {
         let composer = Binder::connect(c"SurfaceFlingerAIDL", c"android.gui.ISurfaceComposer")?;
-        let mut ids = Vec::new();
-        composer.aidl(PHYSICAL_IDS, |_| Ok(()))?.array(&mut ids)?;
-        let [id] = ids.as_slice() else {
-            return Err("CATM requires exactly one connected physical display".into());
-        };
-        let token = composer
-            .aidl(PHYSICAL_TOKEN, |p| unsafe {
-                check(AParcel_writeInt64(p.0, *id))
-            })?
-            .binder()?;
+        let token = composer.display()?;
         let reply = composer
             .aidl(SAMPLE_ATTRIBUTES, |p| unsafe {
                 check(AParcel_writeStrongBinder(p.0, token.0.as_ptr()))
             })
-            .map_err(|error| format!("Display histogram is unavailable ({error})"))?;
+            .map_err(|error| {
+                format!("The display composer rejected the hardware histogram query ({error})")
+            })?;
         let end = reply.structure_end()?;
         let format = reply.i32()?;
         let _dataspace = reply.i32()?;
         let components = reply.byte()?;
         if reply.position() > end || format != HSV_888 || components & HSV_VALUE == 0 {
-            return Err("Display composer does not advertise an HSV Value histogram".into());
+            return Err("The display composer does not provide an HSV Value histogram".into());
         }
         Self::set_enabled(&composer, &token, true)
             .map_err(|error| format!("Display histogram could not be enabled ({error})"))?;
@@ -309,6 +347,189 @@ impl Sampler {
 impl Drop for Sampler {
     fn drop(&mut self) {
         let _ = Self::set_enabled(&self.composer, &self.token, false);
+    }
+}
+
+#[derive(Default)]
+struct RegionUpdate {
+    median: Mutex<Option<f32>>,
+    changed: Condvar,
+}
+
+type RegionValue = Arc<RegionUpdate>;
+
+pub struct RegionSampler {
+    composer: Binder,
+    token: Binder,
+    listener: Binder,
+    latest: RegionValue,
+    bounds: [i32; 4],
+    registered: bool,
+}
+
+impl RegionSampler {
+    pub fn open() -> Result<Self> {
+        let composer = Binder::connect(c"SurfaceFlingerAIDL", c"android.gui.ISurfaceComposer")?;
+        let token = composer.display()?;
+        let latest = Arc::new(RegionUpdate::default());
+        let listener = Self::listener(&latest)?;
+        let mut sampler = Self {
+            composer,
+            token,
+            listener,
+            latest,
+            bounds: [0; 4],
+            registered: false,
+        };
+        sampler.refresh_bounds()?;
+        Ok(sampler)
+    }
+
+    fn listener(latest: &RegionValue) -> Result<Binder> {
+        extern "C" fn create(data: *mut c_void) -> *mut c_void {
+            data
+        }
+        extern "C" fn destroy(data: *mut c_void) {
+            if !data.is_null() {
+                // AIBinder_new owns the boxed Arc until the local binder is released.
+                unsafe { drop(Box::from_raw(data.cast::<RegionValue>())) };
+            }
+        }
+        extern "C" fn sample(
+            binder: *mut c_void,
+            code: u32,
+            input: *const c_void,
+            _: *mut c_void,
+        ) -> c_int {
+            if code != 1 {
+                return -libc::EBADMSG;
+            }
+            let data = unsafe { AIBinder_getUserData(binder) }.cast::<RegionValue>();
+            if data.is_null() {
+                return -libc::EINVAL;
+            }
+            let mut median = 0.0;
+            let status = unsafe { AParcel_readFloat(input, &mut median) };
+            if status != 0 {
+                return status;
+            }
+            if (0.0..=1.0).contains(&median) {
+                // Binder guarantees that its user data outlives this callback.
+                let update = unsafe { &*data };
+                if let Ok(mut sample) = update.median.lock() {
+                    *sample = Some(median);
+                    update.changed.notify_one();
+                }
+            }
+            0
+        }
+
+        static CLASS: OnceLock<usize> = OnceLock::new();
+        let class = *CLASS.get_or_init(|| unsafe {
+            AIBinder_Class_define(
+                c"android.gui.IRegionSamplingListener".as_ptr(),
+                create,
+                destroy,
+                sample,
+            ) as usize
+        }) as *mut c_void;
+        if class.is_null() {
+            return Err("Cannot create a region listener class".into());
+        }
+        let start = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"ABinderProcess_startThreadPool".as_ptr(),
+            )
+        };
+        if start.is_null() {
+            return Err("Android Binder callback threads are unavailable".into());
+        }
+        let start_pool: unsafe extern "C" fn() = unsafe { std::mem::transmute(start) };
+        unsafe { start_pool() };
+        let data = Box::into_raw(Box::new(Arc::clone(latest))).cast();
+        let binder = unsafe { AIBinder_new(class, data) };
+        NonNull::new(binder)
+            .map(Binder)
+            .ok_or_else(|| "Cannot create a region listener".into())
+    }
+
+    pub fn refresh_bounds(&mut self) -> Result<()> {
+        let reply = self.composer.aidl(DISPLAY_STATE, |parcel| unsafe {
+            check(AParcel_writeStrongBinder(parcel.0, self.token.0.as_ptr()))
+        })?;
+        let display_end = reply.structure_end()?;
+        let _layer_stack = reply.i32()?;
+        let _rotation = reply.i32()?;
+        let size_end = reply.structure_end()?;
+        let width = reply.i32()?;
+        let height = reply.i32()?;
+        if reply.position() > size_end
+            || size_end > display_end
+            || !(128..=16384).contains(&width)
+            || !(128..=16384).contains(&height)
+        {
+            return Err("SurfaceFlinger returned invalid display dimensions".into());
+        }
+        // Read one coarse central median. Keep compositor work bounded on high-resolution panels.
+        let edge = (width.min(height) / 3).clamp(128, 384);
+        let left = (width - edge) / 2;
+        let top = (height - edge) / 2;
+        let bounds = [left, top, left + edge, top + edge];
+        if self.registered && bounds == self.bounds {
+            return Ok(());
+        }
+        self.unregister()?;
+        if let Ok(mut value) = self.latest.median.lock() {
+            *value = None;
+        }
+        self.composer
+            .aidl(ADD_REGION_LISTENER, |parcel| unsafe {
+                check(AParcel_writeInt32(parcel.0, 1))?;
+                check(AParcel_writeInt32(parcel.0, 20))?;
+                for value in bounds {
+                    check(AParcel_writeInt32(parcel.0, value))?;
+                }
+                check(AParcel_writeStrongBinder(parcel.0, null_mut()))?;
+                check(AParcel_writeStrongBinder(
+                    parcel.0,
+                    self.listener.0.as_ptr(),
+                ))
+            })
+            .map_err(|error| format!("SurfaceFlinger rejected region sampling ({error})"))?;
+        self.bounds = bounds;
+        self.registered = true;
+        Ok(())
+    }
+
+    pub fn sample(&self, timeout: Duration) -> Option<f32> {
+        let sample = self.latest.median.lock().ok()?;
+        let (mut sample, _) = self
+            .latest
+            .changed
+            .wait_timeout_while(sample, timeout, |value| value.is_none())
+            .ok()?;
+        sample.take()
+    }
+
+    fn unregister(&mut self) -> Result<()> {
+        if self.registered {
+            self.composer
+                .aidl(REMOVE_REGION_LISTENER, |parcel| unsafe {
+                    check(AParcel_writeStrongBinder(
+                        parcel.0,
+                        self.listener.0.as_ptr(),
+                    ))
+                })?;
+            self.registered = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RegionSampler {
+    fn drop(&mut self) {
+        let _ = self.unregister();
     }
 }
 

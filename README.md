@@ -47,6 +47,8 @@ Kelvin adjusts the staged matrix using an approximate white-point tint. When you
 
 **Copy command** generates a `su -c` command for Termux. The editor accepts both the quoted `su -c` form and the plain `service call` form. **Run command** applies the matrix to the current session.
 
+If your manager’s WebView requires Android’s clipboard menu, touch and hold the command editor and choose **Paste**.
+
 Apply the Deep Black matrix.
 
 ```sh
@@ -63,9 +65,9 @@ su -c 'service call SurfaceFlinger 1015 i32 0'
 
 ## Adaptive tone mapping
 
-Content-aware tone mapping (CATM) uses the displayed-content histogram exposed by Android 16’s display composer to adjust contrast and black floor as scenes change. It is off by default and requires an ARM64 device whose composer returns an HSV Value histogram. The module’s **Check hardware** button attempts to read a real histogram and reports the outcome.
+Content-aware tone mapping (CATM) adjusts contrast and black floor as scenes change. It is off by default and uses the SurfaceFlinger interface on ARM64 Android 16 (SDK 36). DCC tries the display composer’s hardware histogram first and falls back to SurfaceFlinger region brightness when the histogram is unavailable.
 
-1. In the WebUI, open **Adaptive tone mapping** and select **Check hardware**. Keep the display awake and its content changing while the probe runs.
+1. In the WebUI, open **Adaptive tone mapping** and select **Check sampling**. Keep the screen awake. The check reports which source returned a sample.
 2. Select **Enable CATM**. Leave **Default for unassigned apps** on **Use per-app rules only** to limit sampling to apps you select.
 3. Under **Per-app profiles**, choose an app, set **Profile type** to **Adaptive tone mapping**, then choose one of the six profiles and select **Assign to app**.
 
@@ -78,11 +80,11 @@ Content-aware tone mapping (CATM) uses the displayed-content histogram exposed b
 | Esports Bright (High Vis) | +0.025 → +0.060 | 1.20 → 1.32 |
 | Extreme Esports Only | +0.035 → +0.075 | 1.25 → 1.38 |
 
-A foreground app’s static or adaptive assignment takes precedence over the global adaptive default. If no active rule applies, DCC uses the current manual grade. While CATM owns the matrix, the WebUI and root controller lock direct manual changes. **Disable CATM** ends adaptive sessions and restores the manual or applicable static app grade. If sampling is denied, stops returning data or times out, DCC reports the failure and restores the manual grade.
+A foreground app’s static or adaptive assignment takes precedence over the global adaptive default. If no active rule applies, DCC uses the current manual grade. While CATM owns the matrix, the WebUI and root controller lock direct manual changes. **Disable CATM** releases the matrix and restores the manual or applicable static app grade. If neither sampler can start, DCC restores the manual grade. A successful sampling check, toggling CATM off and on, or a reboot allows another attempt.
 
-The Rust daemon samples at up to 20 Hz while a matching app is active. It uses dark and bright histogram quartiles, a time-based exponential moving average, and a threshold and rate limit on matrix updates. This is an adaptive colour matrix for the composed display. Device support and resource usage need to be measured on the target firmware.
+The Rust daemon polls the hardware histogram at up to 20 Hz and uses the dark and bright quartiles. When it falls back, SurfaceFlinger sends a single median brightness value for a central area. The daemon receives no screenshots or pixel buffers and holds the last grade on static content. Both sources use time-based smoothing and rate-limited matrix updates. Device support and resource usage depend on the firmware. [Android 16 RegionSamplingThread](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/RegionSamplingThread.cpp)
 
-On AOSP Android 16, legacy transaction 1027 checks colour-mode support. The CATM probe instead connects to `SurfaceFlingerAIDL` and reads the live display’s sampling attributes and buckets. An OEM display feature can share the same sampling path, so the probe is most informative with OEM sunlight features and automatic brightness off. [Android 16 SurfaceFlinger implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/SurfaceFlinger.cpp) · [Android brightness sampler](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/display/BrightnessTracker.java)
+On the POCO F7 running HyperOS `OS3.0.303.0.WOLCNXM`, the display composer returned `UNSUPPORTED` for hardware histograms. Region brightness drove global and per-app profiles, blocked manual matrix writes while active, and restored the manual grade when disabled. Kelvin preview, timed rollback, grade replay and preset transfers also passed on that phone.
 
 ## Architecture
 
@@ -98,8 +100,8 @@ flowchart TD
     State[("/data/adb/dcc<br/>Presets · boot matrix · app profiles")]
     Boot["service.sh<br/>Boot replay"]
     Worker["profile-worker.sh<br/>Foreground app monitor"]
-    Adaptive["Rust CATM daemon<br/>Histogram · smoothing"]
-    Histogram["SurfaceFlinger AIDL<br/>Displayed-content sampling"]
+    Adaptive["Rust CATM daemon<br/>Scene brightness · smoothing"]
+    Sampler["SurfaceFlinger AIDL<br/>Hardware histogram or region brightness"]
     Watch["Detached preview timer"]
 
     UI --> Bridge --> Control --> Surface --> Screen
@@ -108,7 +110,7 @@ flowchart TD
     Boot -->|"Start monitor when enabled"| Worker
     Worker -->|"Foreground package"| Control
     Control -->|"Grant adaptive matrix ownership"| Adaptive
-    Histogram -->|"HSV Value buckets"| Adaptive
+    Sampler -->|"HSV Value buckets or median brightness"| Adaptive
     Adaptive -->|"Rate-limited matrix updates"| Surface
     Control -->|"Start 10-second preview timer"| Watch
     Watch -->|"Expire preview and restore"| Control
@@ -120,7 +122,7 @@ flowchart TD
 | [Root controller](module/displayctl.sh) | Validates affine matrices, serialises matrix changes and sends the Binder call. A detached timer can roll back a preview after the WebUI closes. |
 | [Boot service](module/service.sh) | Waits up to 180 seconds for Android boot completion and SurfaceFlinger, replays the boot matrix and launches the profile worker when enabled. |
 | [Profile worker](module/profile-worker.sh) | Checks the resumed activity and can fall back to the focused window. It passes foreground changes to the root controller. |
-| [CATM daemon](native/src/daemon.rs) · [Binder client](native/src/surface.rs) | Validates histogram support, caches the display token and service handles, and updates the matrix while it owns the session. |
+| [CATM daemon](native/src/daemon.rs) · [Binder client](native/src/surface.rs) | Caches display Binder handles, selects a supported brightness source and updates the matrix while it owns the session. |
 | [Installer](module/customize.sh) · [uninstaller](module/uninstall.sh) | Detects compatible hardware, migrates legacy state and clears app profiles and the boot matrix on removal while retaining presets. |
 
 DCC stores persistent settings under `/data/adb/dcc/`. The `presets.json` file is a JSON array of named entries with either 16 matrix numbers or an empty array to disable the transform. `boot-matrix` stores the startup grade, `app-profiles` stores package assignments, and `catm-config` stores the adaptive toggle and global profile.

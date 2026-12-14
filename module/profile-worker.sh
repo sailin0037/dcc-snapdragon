@@ -12,7 +12,7 @@ should_run() {
     [ ! -s "$state/catm-session" ] || return 0
     if [ -s "$state/catm-config" ]; then
         read -r mode global < "$state/catm-config"
-        if [ "$mode" = on ]; then
+        if [ "$mode" = on ] && [ ! -f "$state/catm-blocked" ]; then
             [ "$global" != - ] && return 0
             [ -s "$state/app-profiles" ] && [ ! -f "$state/app-profiles-paused" ] && return 0
         fi

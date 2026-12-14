@@ -77,7 +77,7 @@ init_runtime() {
     if [ "$(cat "$state/runtime-boot" 2>/dev/null)" != "$boot_id" ]; then
         rm -f "$state/baseline" "$state/effective" "$state/foreground" \
             "$state/app-active" "$state/trial" "$catm_session" "$catm_ready" \
-            "$catm_error" || fail 'Cannot clear previous display session.'
+            "$catm_error" "$catm_blocked" || fail 'Cannot clear previous display session.'
         write_state "$state/runtime-boot" "$boot_id"
     fi
 }
@@ -241,13 +241,25 @@ case "$op" in
         ;;
     catm-run)
         result=$("$catm_binary" run "$state" "$1" "$moddir" "$2" 2>&1)
+        code=$?
         result=$(printf '%s\n' "${result:-Adaptive sampling stopped.}" | sed -n '1p')
-        exec "$busybox" sh "$0" catm-finish "$1" "$result"
+        exec "$busybox" sh "$0" catm-finish "$1" "$result" "$code"
         ;;
     catm-probe)
         catm_platform
+        if read_catm_session && read_catm_ready; then
+            case "$catm_source" in
+                histogram) printf '%s\n' 'CATM is receiving hardware histogram samples.'; exit ;;
+                region) printf '%s\n' 'CATM is receiving SurfaceFlinger region brightness samples.'; exit ;;
+            esac
+        fi
         mkdir -p "$state" || fail 'Cannot open DCC storage.'
-        exec "$busybox" timeout 8 "$catm_binary" probe "$state"
+        result=$("$busybox" timeout -k 2 8 "$catm_binary" probe "$state" 2>&1)
+        code=$?
+        "$busybox" sh "$0" catm-capability "$code" "$result" || exit "$?"
+        [ "$code" -eq 0 ] || fail "${result:-The display sampling check timed out.}"
+        printf '%s\n' "$result"
+        exit
         ;;
     save|restore|reset|apply|preview|trial-*|profile-*|catm-*) lock=.matrix-lock ;;
     presets-read|presets-write|presets-export) lock=.presets-lock ;;
@@ -267,7 +279,7 @@ if [ -n "$lock" ]; then
             printf '%s\n' "$file"
             exit
             ;;
-        trial-start|profile-on|profile-set|profile-set-catm|profile-list|profile-tick|catm-config)
+        trial-start|profile-on|profile-set|profile-set-catm|profile-list|profile-tick|catm-config|catm-capability)
             result=$("$busybox" flock -x "$state/$lock" "$busybox" sh "$0" --locked "$op" "$@") || exit "$?"
             if [ "$op" = trial-start ]; then
                 "$busybox" setsid "$busybox" sh "$0" trial-watch "${result%% *}" </dev/null >/dev/null 2>&1 &
@@ -413,8 +425,10 @@ $rollback"
             *) fail 'Choose on or off for CATM.' ;;
         esac
         [ "$2" = - ] || validate_catm_profile "$2"
+        read_catm_config
         write_state "$catm_config" "$1 $2"
-        rm -f "$state/foreground" "$catm_error"
+        rm -f "$state/foreground"
+        if [ "$1" = off ] || [ "$adaptive" = off ]; then rm -f "$catm_blocked" "$catm_error"; fi
         if [ "$1" = off ] || { read_catm_session && [ "$catm_scope" = global ] && [ "$catm_profile" != "$2" ]; }; then
             stop_catm
         fi
@@ -422,8 +436,19 @@ $rollback"
     catm-finish)
         if read_catm_session && [ "$1" = "$catm_token" ]; then
             write_state "$catm_error" "$2"
+            if [ "${3:-1}" -eq 2 ]; then write_state "$catm_blocked" 1; fi
             stop_catm
         fi
+        ;;
+    catm-capability)
+        case "$1" in
+            0) rm -f "$catm_blocked" "$catm_error" "$state/foreground" ;;
+            2)
+                write_state "$catm_error" "$2"
+                write_state "$catm_blocked" 1
+                stop_catm
+                ;;
+        esac
         ;;
     catm-stop)
         stop_catm

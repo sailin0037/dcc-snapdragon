@@ -4,6 +4,7 @@ catm_config=$state/catm-config
 catm_session=$state/catm-session
 catm_ready=$state/catm-ready
 catm_error=$state/catm-error
+catm_blocked=$state/catm-blocked
 catm_binary=$moddir/bin/dcc-catm
 
 validate_catm_profile() {
@@ -24,7 +25,7 @@ read_catm_session() {
 }
 
 read_catm_ready() {
-    [ -s "$catm_ready" ] && read -r catm_ready_token catm_heartbeat < "$catm_ready" &&
+    [ -s "$catm_ready" ] && read -r catm_ready_token catm_heartbeat catm_source < "$catm_ready" &&
         [ "$catm_ready_token" = "$catm_token" ]
 }
 
@@ -49,8 +50,9 @@ catm_status() {
     read_catm_config
     if read_catm_session; then
         phase=starting
+        catm_source=-
         if read_catm_ready; then phase=active; fi
-        printf '%s %s %s %s %s\n' "$adaptive" "$global_profile" "$phase" "$catm_scope" "$catm_profile"
+        printf '%s %s %s %s %s %s\n' "$adaptive" "$global_profile" "$phase" "$catm_scope" "$catm_profile" "${catm_source:--}"
     elif [ -s "$catm_error" ]; then
         printf '%s %s error - -\n' "$adaptive" "$global_profile"
         cat "$catm_error"
@@ -94,7 +96,7 @@ reconcile_foreground() {
             ;;
     esac
 
-    if [ -n "$target" ]; then
+    if [ -n "$target" ] && [ ! -f "$catm_blocked" ]; then
         validate_catm_profile "$target"
         if read_catm_session && [ "$catm_profile" = "$target" ] && [ "$catm_scope" = "$scope" ]; then
             write_state "$state/foreground" "$package"

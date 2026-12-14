@@ -11,7 +11,10 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             println!("{error}");
-            std::process::ExitCode::FAILURE
+            match error {
+                surface::Error::SamplingUnavailable(_) => std::process::ExitCode::from(2),
+                surface::Error::Operation(_) => std::process::ExitCode::FAILURE,
+            }
         }
     };
 
