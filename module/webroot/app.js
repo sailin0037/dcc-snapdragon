@@ -18,6 +18,21 @@ const profiles = {
 };
 const cinema = [1.24, -0.06, -0.01, 0, -0.06, 1.24, -0.01, 0, -0.06, -0.06, 1.29, 0, -0.05, -0.05, -0.05, 1];
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const kelvinSlider = element("kelvin");
+const kelvinField = element("kelvin-value");
+const neutralKelvin = Number(kelvinSlider.defaultValue);
+// Sampled sRGB blackbody colours from Mitchell Charity's 10° observer table.
+const temperatureSamples = [
+  [2500, 255, 161, 72],
+  [3500, 255, 196, 137],
+  [4500, 255, 219, 186],
+  [5500, 255, 236, 224],
+  [6500, 255, 249, 253],
+  [7500, 235, 238, 255],
+  [8500, 220, 229, 255],
+  [10000, 204, 219, 255]
+];
+const neutralRgb = temperatureSamples.find(([kelvin]) => kelvin === neutralKelvin).slice(1);
 const matrixFields = new Map();
 const packageName = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
 let pending = false;
@@ -26,6 +41,7 @@ let trial;
 let timer;
 let importReview;
 let appsEnabled = false;
+let baseGrade;
 
 const viewport = window.visualViewport;
 if (viewport) {
@@ -75,10 +91,20 @@ function parseCommand(input) {
 }
 
 function stage(values, source, preset) {
-  element("command").value = formatCommand(values);
-  element("matrix-source").textContent = source;
-  syncGrid(values);
-  selectPreset(preset);
+  resetTemperature();
+  baseGrade = { values, source, preset };
+  renderGrade();
+}
+
+function renderGrade() {
+  const { values, source, preset } = baseGrade;
+  const kelvin = kelvinSlider.valueAsNumber;
+  const tinted = kelvin !== neutralKelvin;
+  const matrix = tinted ? tintMatrix(values, kelvin) : values;
+  element("command").value = formatCommand(matrix);
+  element("matrix-source").textContent = tinted ? source + " · " + kelvin + " K" : source;
+  syncGrid(matrix);
+  selectPreset(tinted ? undefined : preset);
 }
 
 function syncGrid(values) {
@@ -106,13 +132,14 @@ function buildGrid() {
         for (const [index, field] of matrixFields) {
           const value = field.valueAsNumber;
           if (!Number.isFinite(value) || Math.abs(value) > 3.4028234e38) {
+            markEdited();
             status("matrix-status", "Enter a finite number in each matrix cell.", true);
             return;
           }
           values[index] = field.value;
         }
         element("command").value = formatCommand(values);
-        markEdited();
+        markEdited(values);
       });
     }
   }
@@ -125,17 +152,22 @@ function selectPreset(name) {
   }
 }
 
-function markEdited() {
-  element("matrix-source").textContent = "Custom matrix";
+function markEdited(values) {
+  const source = "Custom matrix";
+  resetTemperature();
+  baseGrade = values && { values, source };
+  element("matrix-source").textContent = source;
   selectPreset();
   status("matrix-status", "");
 }
 
 function commandEdited() {
-  markEdited();
   try {
-    syncGrid(parseCommand(element("command").value));
+    const values = parseCommand(element("command").value);
+    syncGrid(values);
+    markEdited(values);
   } catch {
+    markEdited();
     // Pasting or typing a partial command leaves the previous grid values visible.
   }
 }
@@ -155,11 +187,13 @@ async function pasteCommand() {
     return;
   }
   editor.value = pasted;
-  markEdited();
   try {
-    syncGrid(parseCommand(pasted));
+    const values = parseCommand(pasted);
+    syncGrid(values);
+    markEdited(values);
     status("matrix-status", "Command pasted. Tap Run command to apply it.");
   } catch (error) {
+    markEdited();
     status("matrix-status", error.message, true);
   }
 }
@@ -205,6 +239,39 @@ function updateRange(input) {
   input.style.setProperty("--level", percent + "%");
 }
 
+function resetTemperature() {
+  kelvinSlider.value = neutralKelvin;
+  kelvinField.value = neutralKelvin;
+  updateRange(kelvinSlider);
+  kelvinSlider.setAttribute("aria-valuetext", neutralKelvin + " kelvin");
+}
+
+function tintMatrix(values, kelvin) {
+  const upper = Math.max(1, temperatureSamples.findIndex(([sample]) => sample >= kelvin));
+  const [from, ...start] = temperatureSamples[upper - 1];
+  const [to, ...end] = temperatureSamples[upper];
+  const fraction = (kelvin - from) / (to - from);
+  const gains = start.map((channel, index) =>
+    (channel + (end[index] - channel) * fraction) / neutralRgb[index]);
+  const peak = Math.max(...gains);
+
+  // Scale each RGB output row, including its offset, and preserve the affine alpha row.
+  return (values.length ? values : identity).map((value, index) => {
+    const row = index % 4;
+    return row === 3 ? value : Number((value * (gains[row] / peak)).toPrecision(9));
+  });
+}
+
+function stageTemperature() {
+  if (!baseGrade) {
+    resetTemperature();
+    status("matrix-status", "Complete the custom matrix before adjusting Kelvin.", true);
+    return;
+  }
+  kelvinSlider.setAttribute("aria-valuetext", kelvinSlider.value + " kelvin");
+  renderGrade();
+}
+
 function stageSliders(preset) {
   const values = controlIds.map(id => element(id + "-value").valueAsNumber);
   if (controlIds.some((id, index) =>
@@ -218,13 +285,15 @@ function stageSliders(preset) {
     0
   ]);
   matrix.push(...gains.map(gain => Number((floor * gain).toPrecision(9))), 1);
-  stage(matrix, "From sliders", preset);
+  baseGrade = { values: matrix, source: "From sliders", preset };
+  renderGrade();
 }
 
 function setProfile(name) {
   if (name === "cinema") {
     stage(cinema, "OLED Deep Black", name);
   } else {
+    resetTemperature();
     controlIds.forEach((id, index) => {
       element(id).value = profiles[name][index];
       element(id + "-value").value = profiles[name][index];
@@ -649,26 +718,27 @@ function assignProfile() {
   });
 }
 
-for (const id of controlIds) {
+for (const id of [...controlIds, "kelvin"]) {
   const range = element(id);
   const field = element(id + "-value");
+  const restage = id === "kelvin" ? stageTemperature : stageSliders;
   field.min = range.min;
   field.max = range.max;
   range.addEventListener("input", () => {
     field.value = range.value;
     updateRange(range);
-    stageSliders();
+    restage();
   });
   field.addEventListener("input", () => {
     const value = field.valueAsNumber;
     if (!field.checkValidity() || !Number.isFinite(value)) return;
     range.value = value;
     updateRange(range);
-    stageSliders();
+    restage();
   });
   field.addEventListener("change", () => {
     if (!field.checkValidity() || !Number.isFinite(field.valueAsNumber)) field.value = range.value;
-    stageSliders();
+    restage();
   });
 }
 for (const button of presetButtons) {

@@ -5,7 +5,7 @@
 
 # Display colour controller (DCC)
 
-DCC is a KernelSU Next module by **sailin0037** for grading the display on rooted Snapdragon Android devices. Adjust contrast, black floor, saturation and RGB gain, then compare the result against default colour before applying it.
+DCC is a KernelSU Next module by **sailin0037** for grading the display on rooted Snapdragon Android devices. Adjust contrast, black floor, saturation, colour temperature and RGB gain, then compare the result against default colour before applying it.
 
 **[Download DCC 1v](DCC_1v.zip?raw=true)** · [Installation](#install) · [Architecture](#architecture) · [Build from source](#build-from-source)
 
@@ -24,11 +24,14 @@ DCC uses Android’s private SurfaceFlinger transaction `1015`. Support and visu
 | What you want to do | WebUI control |
 | --- | --- |
 | Stage a grade | Use the sliders or numeric fields, start with a built-in preset such as **Deep Black**, or edit the coefficients under **Custom matrix command**. |
+| Warm or cool a grade | Move **Kelvin** between **2500 K** and **10000 K**. **6500 K** restores the staged grade without the added tint. |
 | Compare immediately | **Before** sends the default colour. **After** sends the staged grade. |
 | Preview for 10 seconds | **Preview · 10s** restores the previous grade automatically. Use **Keep for session** to keep it, or **Revert** to restore the previous grade early. |
 | Check shadow and highlight detail | **Display test patterns** shows near-black, grayscale and near-white swatches under the current grade. |
 | Apply or persist | **Apply** uses the staged grade for the current session. **Save to boot** applies it and saves it for the next boot. |
 | Recover the default colour | **Revert to boot matrix** restores the saved grade or uses default colour when none is saved. **Reset and clear boot matrix** disables the transform and clears boot replay. |
+
+Kelvin adjusts the staged matrix using an approximate white-point tint. When you save a grade, DCC stores the resulting matrix with the tint included. [Mitchell Charity’s blackbody colour data](https://aibolem.github.io/PhotoN_demon_3T/rgbakelvin.html)
 
 <details>
 <summary>Custom presets and per-app grades</summary>
