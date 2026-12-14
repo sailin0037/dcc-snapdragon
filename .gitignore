@@ -1,0 +1,6 @@
+/dist/
+/native/target/
+.dcc-build.*/
+.DS_Store
+Desktop.ini
+Thumbs.db
