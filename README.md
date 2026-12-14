@@ -82,6 +82,10 @@ Content-aware tone mapping (CATM) adjusts contrast and black floor as scenes cha
 
 A foreground app’s static or adaptive assignment takes precedence over the global adaptive default. If no active rule applies, DCC uses the current manual grade. While CATM owns the matrix, the WebUI and root controller lock direct manual changes. **Disable CATM** releases the matrix and restores the manual or applicable static app grade. If neither sampler can start, DCC restores the manual grade. A successful sampling check, toggling CATM off and on, or a reboot allows another attempt.
 
+With a manual grade applied, CATM uses that matrix as its base. Apply a Kelvin, RGB, saturation, or custom matrix before enabling CATM to keep that colour balance. The selected adaptive profile then adjusts contrast and black floor after the base matrix. When the manual grade is off, the profile supplies its own full grade, including its saturation and RGB gains. Turning CATM off restores the original base matrix.
+
+The foreground watcher stops the adaptive session when Android leaves its awake power state, including always-on display and sleep. This releases the region listener or hardware sampler and restores the manual grade. On wake, DCC checks the current app again before starting a fresh session.
+
 The Rust daemon polls the hardware histogram at up to 20 Hz and uses the dark and bright quartiles. When it falls back, SurfaceFlinger sends a single median brightness value for a central area. The daemon receives no screenshots or pixel buffers and holds the last grade on static content. Both sources use time-based smoothing and rate-limited matrix updates. Device support and resource usage depend on the firmware. [Android 16 RegionSamplingThread](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/RegionSamplingThread.cpp)
 
 On the POCO F7 running HyperOS `OS3.0.303.0.WOLCNXM`, the display composer returned `UNSUPPORTED` for hardware histograms. Region brightness drove global and per-app profiles, blocked manual matrix writes while active, and restored the manual grade when disabled. Kelvin preview, timed rollback, grade replay and preset transfers also passed on that phone.
@@ -121,7 +125,7 @@ flowchart TD
 | [WebUI](module/webroot/index.html) · [controller client](module/webroot/app.js) | Stages edits, compares grades and calls the root controller through the manager bridge. Its [WebGL wallpaper](module/webroot/waves.js) pauses offscreen and uses a still for reduced motion or unavailable WebGL. |
 | [Root controller](module/displayctl.sh) | Validates affine matrices, serialises matrix changes and sends the Binder call. A detached timer can roll back a preview after the WebUI closes. |
 | [Boot service](module/service.sh) | Waits up to 180 seconds for Android boot completion and SurfaceFlinger, replays the boot matrix and launches the profile worker when enabled. |
-| [Profile worker](module/profile-worker.sh) | Checks the resumed activity and can fall back to the focused window. It passes foreground changes to the root controller. |
+| [Profile worker](module/profile-worker.sh) | Checks wakefulness for CATM and identifies the foreground app from the resumed activity or focused window. |
 | [CATM daemon](native/src/daemon.rs) · [Binder client](native/src/surface.rs) | Caches display Binder handles, selects a supported brightness source and updates the matrix while it owns the session. |
 | [Installer](module/customize.sh) · [uninstaller](module/uninstall.sh) | Detects compatible hardware, migrates legacy state and clears app profiles and the boot matrix on removal while retaining presets. |
 

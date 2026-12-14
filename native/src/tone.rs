@@ -122,6 +122,18 @@ impl Profile {
 }
 
 impl Grade {
+    pub fn layer_over(self, mut base: [f32; 16]) -> [f32; 16] {
+        // Left-multiply the base by an affine RGB gain and lift. Its alpha row
+        // is [0, 0, 0, 1], so the lift contributes only to the last column.
+        for column in base.as_chunks_mut::<4>().0 {
+            let lift = self.floor * column[3];
+            for channel in &mut column[..3] {
+                *channel = self.contrast.mul_add(*channel, lift);
+            }
+        }
+        base
+    }
+
     pub fn update_from(self, previous: Self) -> Option<Self> {
         let floor_change = self.floor - previous.floor;
         let contrast_change = self.contrast - previous.contrast;
@@ -138,6 +150,25 @@ impl Grade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_layer_transforms_the_base_output_and_keeps_alpha() {
+        let base = [
+            0.5, 0.25, 0.0, 0.0, 0.0, 0.75, 0.125, 0.0, 0.0, 0.125, 1.0, 0.0, -0.125, 0.0, 0.125,
+            1.0,
+        ];
+        let grade = Grade {
+            contrast: 1.5,
+            floor: 0.0625,
+        };
+        assert_eq!(
+            grade.layer_over(base),
+            [
+                0.75, 0.375, 0.0, 0.0, 0.0, 1.125, 0.1875, 0.0, 0.0, 0.1875, 1.5, 0.0, -0.125,
+                0.0625, 0.25, 1.0,
+            ],
+        );
+    }
 
     #[test]
     fn histogram_uses_pixel_counts_and_both_tails() {

@@ -7,15 +7,17 @@ busybox=/data/adb/ksu/bin/busybox
 moddir=${0%/*}
 lock=$state/.profile-worker-lock
 
+catm_enabled() {
+    [ ! -f "$state/catm-blocked" ] &&
+        read -r mode global < "$state/catm-config" && [ "$mode" = on ]
+}
+
 should_run() {
     [ ! -e "$moddir/disable" ] && [ ! -e "$moddir/remove" ] || return 1
     [ ! -s "$state/catm-session" ] || return 0
-    if [ -s "$state/catm-config" ]; then
-        read -r mode global < "$state/catm-config"
-        if [ "$mode" = on ] && [ ! -f "$state/catm-blocked" ]; then
-            [ "$global" != - ] && return 0
-            [ -s "$state/app-profiles" ] && [ ! -f "$state/app-profiles-paused" ] && return 0
-        fi
+    if [ -s "$state/catm-config" ] && catm_enabled; then
+        [ "$global" != - ] && return 0
+        [ -s "$state/app-profiles" ] && [ ! -f "$state/app-profiles-paused" ] && return 0
     fi
     [ -s "$state/app-profiles" ] && [ ! -f "$state/app-profiles-paused" ] &&
         awk -F '\t' '$2 !~ /^catm:/ { found = 1; exit } END { exit !found }' "$state/app-profiles"
@@ -93,10 +95,27 @@ foreground_package() {
     printf '%s\n' -
 }
 
+display_awake() {
+    local dump
+    dump=$(dumpsys -t 2 power 2>/dev/null) || return 1
+    printf '%s\n' "$dump" | awk '
+        /^[[:space:]]*mWakefulness=/ {
+            awake = ($1 == "mWakefulness=Awake")
+            exit
+        }
+        END { exit !awake }
+    '
+}
+
 [ "$1" = run ] || exit 1
 last_error=
 while should_run; do
-    if package=$(foreground_package); then
+    if [ -s "$state/catm-config" ] && catm_enabled && ! display_awake; then
+        package=-
+    else
+        package=$(foreground_package) || package=
+    fi
+    if [ -n "$package" ]; then
         if error=$("$busybox" sh "$moddir/displayctl.sh" profile-tick "$package" 2>&1); then
             last_error=
         elif [ "$error" != "$last_error" ]; then

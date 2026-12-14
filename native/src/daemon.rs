@@ -2,6 +2,7 @@ use crate::surface::{Error, MatrixService, RegionSampler, Result, Sampler};
 use crate::tone::{self, Grade, PROFILES, Profile};
 use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
+use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,6 +147,31 @@ struct Session<'a> {
     module: &'a Path,
 }
 
+fn read_base(path: &Path) -> Result<Option<[f32; 16]>> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot read the manual grade ({error})").into()),
+    };
+    if content.trim() == "off" {
+        return Ok(None);
+    }
+    let values = content
+        .split_ascii_whitespace()
+        .map(str::parse::<f32>)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| "The manual grade contains an invalid matrix")?;
+    let matrix: [f32; 16] = values
+        .try_into()
+        .map_err(|_| "The manual grade must have 16 matrix entries")?;
+    if matrix.iter().any(|value| !value.is_finite())
+        || [matrix[3], matrix[7], matrix[11], matrix[15]] != [0.0, 0.0, 0.0, 1.0]
+    {
+        return Err("The manual grade must be a finite affine matrix".into());
+    }
+    Ok(Some(matrix))
+}
+
 impl Session<'_> {
     fn current(&self) -> bool {
         !STOPPING.load(Ordering::Relaxed)
@@ -185,6 +211,7 @@ impl Session<'_> {
         if !self.current() {
             return Ok(());
         }
+        let base = read_base(&self.directory.join("baseline"))?;
         let service = MatrixService::open()?;
         let mut sampling = Sampling::open()?;
         let mut smoothed = None;
@@ -233,7 +260,14 @@ impl Session<'_> {
                     return Ok(());
                 }
                 if let Some(grade) = update {
-                    service.apply(profile.matrix(grade))?;
+                    let matrix = match base {
+                        Some(base) => grade.layer_over(base),
+                        None => profile.matrix(grade),
+                    };
+                    if matrix.iter().any(|value| !value.is_finite()) {
+                        return Err("The adaptive grade would overflow the manual matrix".into());
+                    }
+                    service.apply(matrix)?;
                     applied = Some(grade);
                 }
                 if publish {
