@@ -96,5 +96,6 @@ fi
 ui_print "  Compatibility   Snapdragon verified"
 ui_print "  Detected via    $dcc_match"
 dcc_migrate || abort "Could not migrate the previous DCC module."
+set_perm "$MODPATH/bin/dcc-catm" 0 0 0755
 ui_print "  Next            Reboot, then open WebUI"
 ui_print ""

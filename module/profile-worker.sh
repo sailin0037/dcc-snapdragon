@@ -8,8 +8,17 @@ moddir=${0%/*}
 lock=$state/.profile-worker-lock
 
 should_run() {
+    [ ! -e "$moddir/disable" ] && [ ! -e "$moddir/remove" ] || return 1
+    [ ! -s "$state/catm-session" ] || return 0
+    if [ -s "$state/catm-config" ]; then
+        read -r mode global < "$state/catm-config"
+        if [ "$mode" = on ]; then
+            [ "$global" != - ] && return 0
+            [ -s "$state/app-profiles" ] && [ ! -f "$state/app-profiles-paused" ] && return 0
+        fi
+    fi
     [ -s "$state/app-profiles" ] && [ ! -f "$state/app-profiles-paused" ] &&
-        [ ! -e "$moddir/disable" ] && [ ! -e "$moddir/remove" ]
+        awk -F '\t' '$2 !~ /^catm:/ { found = 1; exit } END { exit !found }' "$state/app-profiles"
 }
 
 if [ "$1" = start ]; then
@@ -94,8 +103,11 @@ while should_run; do
             log -p w -t DCC "App profile failed: $error"
             last_error=$error
         fi
-    elif [ "$last_error" != unavailable ]; then
-        log -p w -t DCC 'Foreground activity is unavailable.'
+    else
+        if [ -s "$state/catm-session" ]; then
+            "$busybox" sh "$moddir/displayctl.sh" profile-tick - >/dev/null 2>&1
+        fi
+        if [ "$last_error" != unavailable ]; then log -p w -t DCC 'Foreground activity is unavailable.'; fi
         last_error=unavailable
     fi
     "$busybox" sleep 1

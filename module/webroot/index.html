@@ -24,6 +24,7 @@
         <h2 id="grade-heading">Colour grade</h2>
         <span id="matrix-source"></span>
       </div>
+      <p id="catm-lock" role="status" hidden></p>
       <div class="presets">
         <button type="button" data-preset="cinema" aria-pressed="false">Deep Black</button>
         <button type="button" data-preset="fps" aria-pressed="false">Enemy Pop</button>
@@ -70,6 +71,21 @@
     </section>
 
     <section class="glass tools" aria-label="Advanced display settings">
+      <details id="catm-settings">
+        <summary>Adaptive tone mapping</summary>
+        <div class="details-content">
+          <div class="field">
+            <button type="button" id="catm-toggle" aria-pressed="false">Enable CATM</button>
+            <button type="button" id="catm-probe">Check hardware</button>
+          </div>
+          <label for="catm-global">Default for unassigned apps</label>
+          <select id="catm-global" data-catm-profiles>
+            <option value="-">Use per-app rules only</option>
+          </select>
+          <p id="catm-state" role="status"></p>
+          <p id="catm-status" role="status"></p>
+        </div>
+      </details>
       <details class="matrix">
         <summary id="command-heading">Custom matrix command</summary>
         <div class="details-content">
@@ -143,7 +159,7 @@
       <details id="app-profiles">
         <summary>Per-app profiles</summary>
         <div class="details-content">
-          <p>Assign a grade to start app switching. DCC restores default colour when you leave an assigned app.</p>
+          <p>Assign a static grade or an adaptive profile. On exit DCC restores the manual grade or applies the next app’s rule.</p>
           <button type="button" id="apps-toggle" aria-pressed="false">Enable app profiles</button>
           <label for="app-package">Android package name</label>
           <div class="field">
@@ -151,8 +167,19 @@
             <button type="button" id="app-find">Find apps</button>
           </div>
           <select id="installed-apps" aria-label="Installed apps" hidden></select>
-          <label for="app-preset">Grade to assign</label>
-          <select id="app-preset"></select>
+          <label for="app-mode">Profile type</label>
+          <select id="app-mode">
+            <option value="manual">Static grade</option>
+            <option value="catm">Adaptive tone mapping</option>
+          </select>
+          <div id="app-manual-settings">
+            <label for="app-preset">Grade to assign</label>
+            <select id="app-preset"></select>
+          </div>
+          <div id="app-catm-settings" hidden>
+            <label for="app-catm">Adaptive profile to assign</label>
+            <select id="app-catm" data-catm-profiles></select>
+          </div>
           <button type="button" id="app-assign">Assign to app</button>
           <label for="app-list">Assigned apps</label>
           <div class="field">

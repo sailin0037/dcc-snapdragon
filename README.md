@@ -7,7 +7,7 @@
 
 DCC is a KernelSU Next module by **sailin0037** for grading the display on rooted Snapdragon Android devices. Adjust contrast, black floor, saturation, colour temperature and RGB gain, then compare the result against default colour before applying it.
 
-**[Download DCC 1v](DCC_1v.zip?raw=true)** · [Installation](#install) · [Architecture](#architecture) · [Build from source](#build-from-source)
+**[Download DCC 1v](DCC_1v.zip?raw=true)** · [Installation](#install) · [Adaptive tone mapping](#adaptive-tone-mapping) · [Architecture](#architecture) · [Build from source](#build-from-source)
 
 ## Install
 
@@ -38,7 +38,7 @@ Kelvin adjusts the staged matrix using an approximate white-point tint. When you
 
 **Custom presets** stores named matrices. **Load** stages a preset and **Apply preset** sends it to the current session. **Export JSON** saves a backup in Android Downloads. Import from **Find files** or paste JSON, then use **Review import** to confirm which names will be added or replaced. Presets survive reboot, upgrades and module removal.
 
-**Per-app profiles** assigns a copy of a preset or the staged matrix to an installed app or a package name. DCC applies the grade when that app comes to the foreground and restores default colour when you leave it for an unassigned app. Profiles and their pause setting persist across reboots.
+**Per-app profiles** assigns a copy of a preset, the staged matrix or an adaptive profile to an app. DCC switches grades as the foreground app changes and restores the manual grade when no rule applies. Profiles and their pause setting persist across reboots.
 
 </details>
 
@@ -61,6 +61,29 @@ su -c 'service call SurfaceFlinger 1015 i32 0'
 
 </details>
 
+## Adaptive tone mapping
+
+Content-aware tone mapping (CATM) uses the displayed-content histogram exposed by Android 16’s display composer to adjust contrast and black floor as scenes change. It is off by default and requires an ARM64 device whose composer returns an HSV Value histogram. The module’s **Check hardware** button attempts to read a real histogram and reports the outcome.
+
+1. In the WebUI, open **Adaptive tone mapping** and select **Check hardware**. Keep the display awake and its content changing while the probe runs.
+2. Select **Enable CATM**. Leave **Default for unassigned apps** on **Use per-app rules only** to limit sampling to apps you select.
+3. Under **Per-app profiles**, choose an app, set **Profile type** to **Adaptive tone mapping**, then choose one of the six profiles and select **Assign to app**.
+
+| Profile | Black floor, bright to dark | Contrast, bright to dark |
+| --- | ---: | ---: |
+| OLED Deep Black | −0.055 → −0.015 | 1.24 → 1.16 |
+| Cinema / Movie HDR | −0.045 → +0.010 | 1.20 → 1.12 |
+| Enemy Spot (Sweet Spot) | 0.000 → +0.032 | 1.14 → 1.24 |
+| Bit Bright (Indoor/Outdoor) | +0.015 → +0.045 | 1.16 → 1.26 |
+| Esports Bright (High Vis) | +0.025 → +0.060 | 1.20 → 1.32 |
+| Extreme Esports Only | +0.035 → +0.075 | 1.25 → 1.38 |
+
+A foreground app’s static or adaptive assignment takes precedence over the global adaptive default. If no active rule applies, DCC uses the current manual grade. While CATM owns the matrix, the WebUI and root controller lock direct manual changes. **Disable CATM** ends adaptive sessions and restores the manual or applicable static app grade. If sampling is denied, stops returning data or times out, DCC reports the failure and restores the manual grade.
+
+The Rust daemon samples at up to 20 Hz while a matching app is active. It uses dark and bright histogram quartiles, a time-based exponential moving average, and a threshold and rate limit on matrix updates. This is an adaptive colour matrix for the composed display. Device support and resource usage need to be measured on the target firmware.
+
+On AOSP Android 16, legacy transaction 1027 checks colour-mode support. The CATM probe instead connects to `SurfaceFlingerAIDL` and reads the live display’s sampling attributes and buckets. An OEM display feature can share the same sampling path, so the probe is most informative with OEM sunlight features and automatic brightness off. [Android 16 SurfaceFlinger implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/SurfaceFlinger.cpp) · [Android brightness sampler](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/display/BrightnessTracker.java)
+
 ## Architecture
 
 The WebUI stages a 4 × 4 affine colour matrix. Its editor displays output channels as rows and input channels plus offset as columns. The root controller validates the 16 values and sends them in column-major order via `service call`.
@@ -75,6 +98,8 @@ flowchart TD
     State[("/data/adb/dcc<br/>Presets · boot matrix · app profiles")]
     Boot["service.sh<br/>Boot replay"]
     Worker["profile-worker.sh<br/>Foreground app monitor"]
+    Adaptive["Rust CATM daemon<br/>Histogram · smoothing"]
+    Histogram["SurfaceFlinger AIDL<br/>Displayed-content sampling"]
     Watch["Detached preview timer"]
 
     UI --> Bridge --> Control --> Surface --> Screen
@@ -82,6 +107,9 @@ flowchart TD
     Boot -->|"Restore saved matrix"| Control
     Boot -->|"Start monitor when enabled"| Worker
     Worker -->|"Foreground package"| Control
+    Control -->|"Grant adaptive matrix ownership"| Adaptive
+    Histogram -->|"HSV Value buckets"| Adaptive
+    Adaptive -->|"Rate-limited matrix updates"| Surface
     Control -->|"Start 10-second preview timer"| Watch
     Watch -->|"Expire preview and restore"| Control
 ```
@@ -92,9 +120,10 @@ flowchart TD
 | [Root controller](module/displayctl.sh) | Validates affine matrices, serialises matrix changes and sends the Binder call. A detached timer can roll back a preview after the WebUI closes. |
 | [Boot service](module/service.sh) | Waits up to 180 seconds for Android boot completion and SurfaceFlinger, replays the boot matrix and launches the profile worker when enabled. |
 | [Profile worker](module/profile-worker.sh) | Checks the resumed activity and can fall back to the focused window. It passes foreground changes to the root controller. |
+| [CATM daemon](native/src/daemon.rs) · [Binder client](native/src/surface.rs) | Validates histogram support, caches the display token and service handles, and updates the matrix while it owns the session. |
 | [Installer](module/customize.sh) · [uninstaller](module/uninstall.sh) | Detects compatible hardware, migrates legacy state and clears app profiles and the boot matrix on removal while retaining presets. |
 
-DCC stores persistent settings under `/data/adb/dcc/`. The `presets.json` file is a JSON array of named entries with either 16 matrix numbers or an empty array to disable the transform. `boot-matrix` stores the startup grade and `app-profiles` stores package assignments.
+DCC stores persistent settings under `/data/adb/dcc/`. The `presets.json` file is a JSON array of named entries with either 16 matrix numbers or an empty array to disable the transform. `boot-matrix` stores the startup grade, `app-profiles` stores package assignments, and `catm-config` stores the adaptive toggle and global profile.
 
 ## Build from source
 
@@ -111,7 +140,15 @@ pkg install zip
 sh build.sh /sdcard/Download/DCC_1v.zip
 ```
 
-The [GitHub Actions workflow](.github/workflows/package.yml) checks shell and JavaScript syntax, builds and tests the ZIP, and attaches it to the run. Pushing a version tag such as `v1` also attaches the ZIP to a GitHub Release.
+To rebuild the Rust daemon, install the Android NDK and the Rust ARM64 Android target, then run `build-native.sh` with `ANDROID_NDK_HOME` set to the NDK path. `build.sh` packages the resulting binary with the module.
+
+```sh
+rustup target add aarch64-linux-android
+sh build-native.sh
+sh build.sh
+```
+
+The [GitHub Actions workflow](.github/workflows/package.yml) checks shell and JavaScript syntax, runs the Rust tests, rebuilds the daemon, checks the ZIP, and attaches it to the run. Pushing a version tag such as `v1` also attaches the ZIP to a GitHub Release.
 
 ## Report a device issue
 

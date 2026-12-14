@@ -95,6 +95,15 @@ p:empty { display: none; }
 .section-title { display: flex; align-items: baseline; justify-content: space-between; gap: .4rem; }
 .section-title { margin: .05rem .1rem .65rem; }
 #matrix-source { color: var(--paper); font-size: .72rem; text-align: right; overflow-wrap: anywhere; }
+#catm-lock {
+  margin: 0 0 .8rem;
+  padding: .52rem .68rem;
+  border: 1px solid var(--edge);
+  border-radius: .72rem;
+  color: var(--pearl);
+  background: rgb(255 255 255 / 8%);
+}
+#import-changes li { content-visibility: auto; contain-intrinsic-size: auto 1.2rem; }
 
 .presets, .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .42rem; }
 .presets button {

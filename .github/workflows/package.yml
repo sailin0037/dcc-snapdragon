@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Check shell and JavaScript syntax
         run: |
-          for script in build.sh module/*.sh; do
+          for script in build.sh build-native.sh module/*.sh; do
             sh -n "$script"
           done
           for script in module/webroot/*.js; do
@@ -27,6 +27,9 @@ jobs:
           done
       - name: Build and check the module ZIP
         run: |
+          rustup target add aarch64-linux-android
+          cargo test --locked --manifest-path native/Cargo.toml
+          sh build-native.sh
           mkdir -p dist
           sh build.sh dist/DCC_1v.zip
           unzip -t dist/DCC_1v.zip

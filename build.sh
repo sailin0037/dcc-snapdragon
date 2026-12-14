@@ -14,7 +14,8 @@ archive="$build_dir/module.zip"
 trap 'rm -f "$archive"; rmdir "$build_dir"' EXIT
 (
     cd "$source_dir/module"
-    zip -q -MM "$archive" module.prop customize.sh service.sh uninstall.sh displayctl.sh profile-worker.sh \
+    zip -q -MM "$archive" module.prop customize.sh service.sh uninstall.sh displayctl.sh profile-worker.sh catm.sh \
+        bin/dcc-catm \
         webroot/index.html webroot/app.js webroot/style.css webroot/waves.js webroot/agate.webp
 )
 mv -f "$archive" "$output"

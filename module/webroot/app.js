@@ -9,7 +9,8 @@ const controlIds = ["contrast", "offset", "saturation", "red", "green", "blue"];
 const presetButtons = document.querySelectorAll("[data-preset]");
 const deviceButtons = document.querySelectorAll(
   ".dock button, #save, #command-run, #revert, #reset, #preset-save, #preset-load, #preset-apply, #preset-delete, " +
-  "#import-find, #import-review, #import-confirm, #export-json, #apps-toggle, #app-find, #app-assign, #app-remove"
+  "#import-find, #import-review, #import-confirm, #export-json, #apps-toggle, #app-find, #app-assign, #app-remove, " +
+  "#catm-toggle, #catm-probe"
 );
 const profiles = {
   fps: [1.15, 0.03, 1.35, 1.06, 0.96, 1.02],
@@ -35,6 +36,14 @@ const temperatureSamples = [
 const neutralRgb = temperatureSamples.find(([kelvin]) => kelvin === neutralKelvin).slice(1);
 const matrixFields = new Map();
 const packageName = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
+const adaptiveProfiles = new Map([
+  ["catm_deep_black", "OLED Deep Black"],
+  ["catm_movie", "Cinema / Movie HDR"],
+  ["catm_sweet_spot", "Enemy Spot (Sweet Spot)"],
+  ["catm_bit_bright", "Bit Bright (Indoor/Outdoor)"],
+  ["catm_esports_bright", "Esports Bright (High Vis)"],
+  ["catm_esports_only", "Extreme Esports Only"]
+]);
 let pending = false;
 let callbackId = 0;
 let trial;
@@ -42,6 +51,22 @@ let timer;
 let importReview;
 let appsEnabled = false;
 let baseGrade;
+let clipboardInUse = false;
+let catmEnabled = false;
+let catmLocked = false;
+let catmRefresh;
+
+function updateMotionPause() {
+  const editing = document.activeElement?.matches("textarea, input:not([type=range]), select");
+  const root = document.documentElement;
+  const paused = pending || clipboardInUse || Boolean(editing);
+  if (root.classList.contains("interaction-paused") === paused) return;
+  root.classList.toggle("interaction-paused", paused);
+  document.dispatchEvent(new Event("dcc:interaction"));
+}
+
+document.addEventListener("focusin", updateMotionPause);
+document.addEventListener("focusout", () => queueMicrotask(updateMotionPause));
 
 const viewport = window.visualViewport;
 if (viewport) {
@@ -336,14 +361,17 @@ function rootCommand(command) {
 async function run(statusId, task) {
   if (pending) return;
   pending = true;
+  updateMotionPause();
   for (const button of deviceButtons) button.setAttribute("aria-disabled", "true");
   status(statusId, "Working…");
   try {
+    await new Promise(resolve => setTimeout(resolve, 0));
     status(statusId, await task());
   } catch (error) {
     status(statusId, error.message, true);
   } finally {
     pending = false;
+    updateMotionPause();
     for (const button of deviceButtons) button.removeAttribute("aria-disabled");
   }
 }
@@ -385,7 +413,11 @@ function parsePresetJson(json) {
         !Array.isArray(entry.matrix) || entry.matrix.some(value => !Number.isFinite(value))) {
       throw new Error("Each preset needs a unique name and a numeric matrix.");
     }
-    parseCommand(formatCommand(entry.matrix));
+    const { matrix } = entry;
+    if (matrix.length && (matrix.length !== 16 || matrix.some(value => Math.abs(value) > 3.4028234e38) ||
+      matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0 || matrix[15] !== 1)) {
+      throw new Error("Each enabled preset needs 16 finite floats and an affine alpha row.");
+    }
     seen.add(entry.name);
     return { name: entry.name, matrix: entry.matrix };
   });
@@ -464,22 +496,26 @@ async function migratePresets() {
 
 function showPresets(list, selected = "") {
   const select = element("preset-list");
-  select.replaceChildren(new Option(list.length ? "Choose a preset" : "No saved presets", ""));
-  for (const preset of list) select.add(new Option(preset.name, preset.name));
-  select.value = list.some(preset => preset.name === selected) ? selected : "";
   const appSelect = element("app-preset");
   const assigned = appSelect.value;
-  appSelect.replaceChildren(new Option("Staged matrix", ""));
-  for (const preset of list) {
-    if (preset.matrix.length) appSelect.add(new Option(preset.name, preset.name));
+  const presets = document.createDocumentFragment();
+  const assignments = document.createDocumentFragment();
+  presets.append(new Option(list.length ? "Choose a preset" : "No saved presets", ""));
+  assignments.append(new Option("Staged matrix", ""));
+  for (const { name, matrix } of list) {
+    presets.append(new Option(name, name, false, name === selected));
+    if (matrix.length) assignments.append(new Option(name, name, false, name === assigned));
   }
-  if ([...appSelect.options].some(option => option.value === assigned)) appSelect.value = assigned;
+  select.replaceChildren(presets);
+  appSelect.replaceChildren(assignments);
   updatePresetButtons();
 }
 
 function updatePresetButtons() {
   const selected = Boolean(element("preset-list").value);
-  for (const action of ["load", "apply", "delete"]) element("preset-" + action).disabled = !selected;
+  for (const action of ["load", "apply", "delete"]) {
+    element("preset-" + action).disabled = !selected || (catmLocked && action !== "delete");
+  }
 }
 
 function savePreset() {
@@ -602,6 +638,7 @@ function endTrial(keep) {
 }
 
 function clearImportReview() {
+  if (!importReview) return;
   importReview = undefined;
   element("import-review-panel").hidden = true;
 }
@@ -615,12 +652,13 @@ function reviewImport() {
     const { revision, entries } = await readPresetFile();
     if (source !== element("preset-json").value) return "JSON edited. Review again.";
     const existing = new Set(entries.map(entry => entry.name));
-    const changes = imported.map(entry => {
+    const changes = document.createDocumentFragment();
+    for (const entry of imported) {
       const item = document.createElement("li");
       item.textContent = (existing.has(entry.name) ? "Replace · " : "Add · ") + entry.name;
-      return item;
-    });
-    element("import-changes").replaceChildren(...changes);
+      changes.append(item);
+    }
+    element("import-changes").replaceChildren(changes);
     importReview = { revision, imported };
     element("import-review-panel").hidden = false;
     return "Review the changes, then confirm.";
@@ -703,6 +741,11 @@ function assignProfile() {
   return run("app-status", async () => {
     const app = element("app-package").value.trim();
     if (!packageName.test(app)) throw new Error("Enter an Android package name.");
+    if (element("app-mode").value === "catm") {
+      await rootCommand("profile-set-catm " + app + " " + element("app-catm").value);
+      await readAppProfiles(app);
+      return catmEnabled ? "Adaptive app profile saved." : "Adaptive app profile saved. Enable CATM to use it.";
+    }
     const name = element("app-preset").value;
     let matrix;
     if (name) {
@@ -715,6 +758,66 @@ function assignProfile() {
     await rootCommand(["profile-set", app, ...matrix].join(" "));
     await readAppProfiles(app);
     return "App switching enabled for " + app + ".";
+  });
+}
+
+function setManualLock(locked) {
+  if (catmLocked === locked) return;
+  catmLocked = locked;
+  for (const control of document.querySelectorAll(
+    ".grade input, .grade button, .matrix input, .matrix textarea, .matrix button, .dock button, #save"
+  )) control.disabled = locked;
+  updatePresetButtons();
+  if (locked) showTrial("");
+}
+
+async function readCatm() {
+  const [line, error] = (await rootCommand("catm-status")).split("\n");
+  const [mode, global, phase, scope, profile] = line.split(" ");
+  if (!["on", "off"].includes(mode) || !["idle", "starting", "active", "error"].includes(phase) ||
+      (global !== "-" && !adaptiveProfiles.has(global)) ||
+      ((phase === "active" || phase === "starting") &&
+        (!["app", "global"].includes(scope) || !adaptiveProfiles.has(profile)))) {
+    throw new Error("Invalid adaptive state.");
+  }
+  catmEnabled = mode === "on";
+  const toggle = element("catm-toggle");
+  const label = catmEnabled ? "Disable CATM" : "Enable CATM";
+  if (toggle.textContent !== label) toggle.textContent = label;
+  toggle.setAttribute("aria-pressed", String(catmEnabled));
+  element("catm-global").value = global;
+
+  const locked = phase === "starting" || phase === "active";
+  setManualLock(locked);
+  const lock = element("catm-lock");
+  lock.hidden = !locked;
+  const message = locked
+    ? (phase === "starting" ? "Starting CATM" : "Manual controls locked") + " · " + adaptiveProfiles.get(profile)
+    : "";
+  if (lock.textContent !== message) lock.textContent = message;
+  const feedback = phase === "error" ? (error || "Adaptive sampling stopped.")
+    : locked ? message : catmEnabled ? "CATM is waiting for an eligible app." : "";
+  if (element("catm-state").textContent !== feedback) status("catm-state", feedback, phase === "error");
+}
+
+function pollCatm() {
+  if (pending || catmRefresh || document.hidden || !(catmEnabled || catmLocked || element("catm-settings").open)) return;
+  catmRefresh = readCatm().catch(error => status("catm-status", error.message, true))
+    .finally(() => { catmRefresh = undefined; });
+}
+
+function configureCatm(enabled) {
+  const profile = element("catm-global").value;
+  return run("catm-status", async () => {
+    if (catmRefresh) await catmRefresh;
+    try {
+      await rootCommand("catm-config " + (enabled ? "on" : "off") + " " + profile);
+    } catch (error) {
+      await readCatm().catch(() => {});
+      throw error;
+    }
+    await readCatm();
+    return enabled ? "Adaptive settings saved." : "CATM is off.";
   });
 }
 
@@ -745,8 +848,19 @@ for (const button of presetButtons) {
   button.addEventListener("click", () => setProfile(button.dataset.preset));
 }
 element("command").addEventListener("input", commandEdited);
-element("command-paste").addEventListener("click", pasteCommand);
-element("command-copy").addEventListener("click", copyCommand);
+for (const [id, clipboardAction] of [["command-paste", pasteCommand], ["command-copy", copyCommand]]) {
+  element(id).addEventListener("click", async () => {
+    if (clipboardInUse) return;
+    clipboardInUse = true;
+    updateMotionPause();
+    try {
+      await clipboardAction();
+    } finally {
+      clipboardInUse = false;
+      updateMotionPause();
+    }
+  });
+}
 element("command-run").addEventListener("click", () => sendMatrix("apply", "matrix-status"));
 element("preview").addEventListener("click", startTrial);
 element("compare-before").addEventListener("click", () => compareGrade("before"));
@@ -808,6 +922,15 @@ element("installed-apps").addEventListener("change", event => {
   if (event.target.value) element("app-package").value = event.target.value;
 });
 element("app-assign").addEventListener("click", assignProfile);
+element("app-mode").addEventListener("change", () => {
+  const adaptive = element("app-mode").value === "catm";
+  element("app-manual-settings").hidden = adaptive;
+  element("app-catm-settings").hidden = !adaptive;
+});
+element("catm-toggle").addEventListener("click", () => configureCatm(!catmEnabled));
+element("catm-global").addEventListener("change", () => configureCatm(catmEnabled));
+element("catm-probe").addEventListener("click", () => run("catm-status", () => rootCommand("catm-probe")));
+element("catm-settings").addEventListener("toggle", pollCatm);
 element("app-remove").addEventListener("click", () => run("app-status", async () => {
   const app = element("app-list").value;
   if (!packageName.test(app)) throw new Error("Choose an assigned app.");
@@ -823,10 +946,14 @@ element("apps-toggle").addEventListener("click", () => run("app-status", async (
 }));
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && trial && !pending) checkTrial(true);
+  pollCatm();
 });
 
 async function initialize() {
   buildGrid();
+  for (const select of document.querySelectorAll("[data-catm-profiles]")) {
+    for (const [id, name] of adaptiveProfiles) select.add(new Option(name, id));
+  }
   setProfile("identity");
   showPresets([]);
   showPattern();
@@ -834,6 +961,11 @@ async function initialize() {
     status("status", "Open in KernelSU Next for device controls.");
     return;
   }
+  await run("catm-status", async () => {
+    await readCatm();
+    return "";
+  });
+  setInterval(pollCatm, 1500);
   await run("status", async () => {
     const saved = await loadBootMatrix();
     const active = await rootCommand("trial-status");

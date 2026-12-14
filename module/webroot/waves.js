@@ -315,8 +315,12 @@ void main(){
     }
   }
 
+  function shouldPause() {
+    return document.hidden || document.documentElement.classList.contains("interaction-paused");
+  }
+
   async function update() {
-    if (reducedMotion.matches || document.hidden || unavailable) {
+    if (reducedMotion.matches || shouldPause() || unavailable) {
       stop();
       if (reducedMotion.matches) showStill();
       return;
@@ -324,7 +328,7 @@ void main(){
     try {
       setup ??= createRenderer();
       renderer = await setup;
-      if (!frame && !timer && !reducedMotion.matches && !document.hidden && !unavailable) {
+      if (!frame && !timer && !reducedMotion.matches && !shouldPause() && !unavailable) {
         frame = requestAnimationFrame(tick);
       }
     } catch {
@@ -340,6 +344,7 @@ void main(){
 
   window.addEventListener("resize", () => { needsResize = true; }, { passive: true });
   document.addEventListener("visibilitychange", update);
+  document.addEventListener("dcc:interaction", update);
   reducedMotion.addEventListener("change", update);
   canvas.addEventListener("webglcontextlost", fallback);
   update();

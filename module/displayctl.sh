@@ -11,6 +11,7 @@ enabled=$state/app-profiles-enabled
 paused=$state/app-profiles-paused
 busybox=/data/adb/ksu/bin/busybox
 moddir=${0%/*}
+. "$moddir/catm.sh"
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -75,7 +76,8 @@ init_runtime() {
     boot_id=$(cat /proc/sys/kernel/random/boot_id) || fail 'Cannot read Android boot ID.'
     if [ "$(cat "$state/runtime-boot" 2>/dev/null)" != "$boot_id" ]; then
         rm -f "$state/baseline" "$state/effective" "$state/foreground" \
-            "$state/app-active" "$state/trial" || fail 'Cannot clear previous display session.'
+            "$state/app-active" "$state/trial" "$catm_session" "$catm_ready" \
+            "$catm_error" || fail 'Cannot clear previous display session.'
         write_state "$state/runtime-boot" "$boot_id"
     fi
 }
@@ -215,9 +217,7 @@ export_presets() {
     mv -n "$pending" "$directory/$file" && [ ! -e "$pending" ] ||
         fail 'Cannot finish writing the backup in Downloads.'
     trap - EXIT
-    "$busybox" timeout 2 content call --user "$user" --uri content://media --method scan_file \
-        --arg "/storage/emulated/$user/Download/$file" >/dev/null 2>&1 || :
-    printf '%s\n' "$file"
+    printf '%s\n' "$directory/$file"
 }
 
 op=${1:-}
@@ -239,18 +239,44 @@ case "$op" in
         log -p w -t DCC "Preview rollback failed: $error"
         exit 1
         ;;
-    save|restore|reset|apply|preview|trial-*|profile-*) lock=.matrix-lock ;;
+    catm-run)
+        result=$("$catm_binary" run "$state" "$1" "$moddir" "$2" 2>&1)
+        result=$(printf '%s\n' "${result:-Adaptive sampling stopped.}" | sed -n '1p')
+        exec "$busybox" sh "$0" catm-finish "$1" "$result"
+        ;;
+    catm-probe)
+        catm_platform
+        mkdir -p "$state" || fail 'Cannot open DCC storage.'
+        exec "$busybox" timeout 8 "$catm_binary" probe "$state"
+        ;;
+    save|restore|reset|apply|preview|trial-*|profile-*|catm-*) lock=.matrix-lock ;;
     presets-read|presets-write|presets-export) lock=.presets-lock ;;
 esac
 
 if [ -n "$lock" ]; then
     mkdir -p "$state" || fail 'Cannot open DCC storage.'
     case "$op" in
-        trial-start|profile-on|profile-set|profile-list)
+        presets-export)
+            result=$("$busybox" flock -x "$state/$lock" "$busybox" sh "$0" --locked "$op") || exit "$?"
+            directory=${result%/*}
+            owner_path=${directory%/*}
+            user=${owner_path##*/}
+            file=${result##*/}
+            "$busybox" setsid "$busybox" timeout 2 content call --user "$user" --uri content://media \
+                --method scan_file --arg "/storage/emulated/$user/Download/$file" </dev/null >/dev/null 2>&1 &
+            printf '%s\n' "$file"
+            exit
+            ;;
+        trial-start|profile-on|profile-set|profile-set-catm|profile-list|profile-tick|catm-config)
             result=$("$busybox" flock -x "$state/$lock" "$busybox" sh "$0" --locked "$op" "$@") || exit "$?"
             if [ "$op" = trial-start ]; then
                 "$busybox" setsid "$busybox" sh "$0" trial-watch "${result%% *}" </dev/null >/dev/null 2>&1 &
                 printf '%s\n' "$result"
+            elif [ "$op" = profile-tick ]; then
+                if [ -n "$result" ]; then
+                    set -- $result
+                    "$busybox" setsid "$busybox" sh "$0" catm-run "$1" "$2" </dev/null >/dev/null 2>&1 &
+                fi
             else
                 "$busybox" sh "$moddir/profile-worker.sh" start || exit "$?"
                 if [ -n "$result" ]; then printf '%s\n' "$result"; fi
@@ -260,6 +286,12 @@ if [ -n "$lock" ]; then
         *) exec "$busybox" flock -x "$state/$lock" "$busybox" sh "$0" --locked "$op" "$@" ;;
     esac
 fi
+
+case "$op" in
+    apply|preview|save|restore|reset|trial-start|trial-keep|trial-cancel)
+        [ ! -e "$catm_session" ] || fail 'Manual controls are locked while CATM controls the display.'
+        ;;
+esac
 
 case "$op" in
     apply|preview)
@@ -327,11 +359,16 @@ $rollback"
         if profiles_enabled; then printf '%s\n' on; else printf '%s\n' off; fi
         if [ -f "$profiles" ]; then cut -f 1 "$profiles"; fi
         ;;
-    profile-set|profile-remove)
+    profile-set|profile-set-catm|profile-remove)
         package=$1
         [ "$#" -gt 0 ] && shift
         validate_package "$package"
-        if [ "$op" = profile-set ]; then validate_matrix "$@"; fi
+        if [ "$op" = profile-set ]; then
+            validate_matrix "$@"
+        elif [ "$op" = profile-set-catm ]; then
+            [ "$#" -eq 1 ] || fail 'Choose one adaptive profile.'
+            validate_catm_profile "$1"
+        fi
         pending=$(mktemp "$state/.profiles.XXXXXX") || fail 'Cannot stage app profiles.'
         trap 'rm -f "$pending"' EXIT
         if [ -f "$profiles" ]; then
@@ -340,13 +377,15 @@ $rollback"
         fi
         if [ "$op" = profile-set ]; then
             printf '%s\t%s\n' "$package" "$*" >> "$pending" || fail 'Cannot write app profile.'
+        elif [ "$op" = profile-set-catm ]; then
+            printf '%s\tcatm:%s\n' "$package" "$1" >> "$pending" || fail 'Cannot write adaptive app profile.'
         elif [ "$(cat "$state/app-active" 2>/dev/null)" = "$package" ]; then
-            manual_value off
+            send_value "$(baseline)"
             rm -f "$state/app-active"
         fi
         mv -f "$pending" "$profiles" || fail 'Cannot save app profiles.'
         rm -f "$state/foreground"
-        if [ "$op" = profile-set ]; then rm -f "$paused"; fi
+        case "$op" in profile-set*) rm -f "$paused" ;; esac
         ;;
     profile-on)
         write_state "$enabled" 1
@@ -354,30 +393,40 @@ $rollback"
         ;;
     profile-off)
         if [ -f "$state/app-active" ]; then
-            manual_value off
+            send_value "$(baseline)"
         fi
+        if read_catm_session && [ "$catm_scope" = app ]; then stop_catm; fi
         write_state "$paused" 1
         rm -f "$enabled" "$state/foreground" "$state/app-active"
         ;;
     profile-tick)
-        profiles_enabled || exit 0
-        package=$1
-        [ "$package" = - ] || validate_package "$package"
-        [ "$(cat "$state/foreground" 2>/dev/null)" != "$package" ] || exit 0
-        matrix=
-        if [ "$package" != - ] && [ -f "$profiles" ]; then
-            matrix=$(awk -F '\t' -v package="$package" '$1 == package { print $2; exit }' "$profiles") ||
-                fail 'Cannot read app profile.'
+        reconcile_foreground "$1"
+        ;;
+    catm-status)
+        catm_status
+        ;;
+    catm-config)
+        [ "$#" -eq 2 ] || fail 'Choose an adaptive mode and global profile.'
+        case "$1" in
+            on) catm_platform ;;
+            off) ;;
+            *) fail 'Choose on or off for CATM.' ;;
+        esac
+        [ "$2" = - ] || validate_catm_profile "$2"
+        write_state "$catm_config" "$1 $2"
+        rm -f "$state/foreground" "$catm_error"
+        if [ "$1" = off ] || { read_catm_session && [ "$catm_scope" = global ] && [ "$catm_profile" != "$2" ]; }; then
+            stop_catm
         fi
-        if [ -n "$matrix" ]; then
-            send_value "$matrix"
-            write_state "$state/app-active" "$package"
-            rm -f "$state/trial"
-        elif [ -f "$state/app-active" ]; then
-            manual_value off
-            rm -f "$state/app-active"
+        ;;
+    catm-finish)
+        if read_catm_session && [ "$1" = "$catm_token" ]; then
+            write_state "$catm_error" "$2"
+            stop_catm
         fi
-        write_state "$state/foreground" "$package"
+        ;;
+    catm-stop)
+        stop_catm
         ;;
     app-packages)
         pm list packages -3 | sed -n 's/^package://p' | sort

@@ -1,7 +1,8 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
 state=/data/adb/dcc
-[ -f "$state/boot-matrix" ] || [ -f "$state/app-profiles-enabled" ] || [ -s "$state/app-profiles" ] || exit 0
+[ -f "$state/boot-matrix" ] || [ -f "$state/app-profiles-enabled" ] || [ -s "$state/app-profiles" ] ||
+    grep -qs '^on ' "$state/catm-config" || exit 0
 
 attempt=0
 until [ "$(getprop sys.boot_completed)" = 1 ] &&
