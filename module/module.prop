@@ -1,0 +1,6 @@
+id=dcc
+name=Display colour controller for Snapdragon chip (DCC)
+version=1v
+versionCode=9
+author=sailin0037
+description=Edit SurfaceFlinger colour grades, compare with a timed preview, and apply per-app profiles.

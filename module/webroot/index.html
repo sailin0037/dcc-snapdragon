@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+  <title>Display colour controller for Snapdragon chip (DCC)</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="waves.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <canvas id="waves" class="waves" aria-hidden="true"></canvas>
+  <main>
+    <header class="masthead">
+      <p class="identity"><strong>DCC</strong><span class="version">1v</span></p>
+      <h1>Display colour controller</h1>
+      <p>Created by sailin0037</p>
+    </header>
+
+    <section class="glass grade" aria-labelledby="grade-heading">
+      <div class="section-title">
+        <h2 id="grade-heading">Colour grade</h2>
+        <span id="matrix-source"></span>
+      </div>
+      <div class="presets">
+        <button type="button" data-preset="cinema" aria-pressed="false">Deep Black</button>
+        <button type="button" data-preset="fps" aria-pressed="false">Enemy Pop</button>
+        <button type="button" data-preset="night" aria-pressed="false">Night Red</button>
+        <button type="button" data-preset="identity" aria-pressed="false">Identity</button>
+      </div>
+      <div class="curve">
+        <div class="setting">
+          <label for="contrast">Contrast</label>
+          <input id="contrast" type="range" min="0.70" max="1.60" step="0.01" value="1.00">
+          <input class="number-control" id="contrast-value" type="number" step="any" inputmode="decimal" aria-label="Contrast value">
+        </div>
+        <div class="setting">
+          <label for="offset">Black floor</label>
+          <input id="offset" type="range" min="-0.15" max="0.15" step="0.005" value="0.00">
+          <input class="number-control" id="offset-value" type="number" step="any" inputmode="decimal" aria-label="Black floor value">
+        </div>
+        <div class="setting">
+          <label for="saturation">Saturation</label>
+          <input id="saturation" type="range" min="0" max="1.80" step="0.01" value="1.00">
+          <input class="number-control" id="saturation-value" type="number" step="any" inputmode="decimal" aria-label="Saturation value">
+        </div>
+      </div>
+      <h3 id="gain-heading">RGB gain</h3>
+      <div class="gain" role="group" aria-labelledby="gain-heading">
+        <div>
+          <label for="red">Red</label><input class="number-control" id="red-value" type="number" step="any" inputmode="decimal" aria-label="Red gain value">
+          <input id="red" type="range" min="0" max="1.30" step="0.01" value="1.00">
+        </div>
+        <div>
+          <label for="green">Green</label><input class="number-control" id="green-value" type="number" step="any" inputmode="decimal" aria-label="Green gain value">
+          <input id="green" type="range" min="0" max="1.30" step="0.01" value="1.00">
+        </div>
+        <div>
+          <label for="blue">Blue</label><input class="number-control" id="blue-value" type="number" step="any" inputmode="decimal" aria-label="Blue gain value">
+          <input id="blue" type="range" min="0" max="1.30" step="0.01" value="1.00">
+        </div>
+      </div>
+    </section>
+
+    <section class="glass tools" aria-label="Advanced display settings">
+      <details class="matrix">
+        <summary id="command-heading">Custom matrix command</summary>
+        <div class="details-content">
+          <table class="matrix-grid" aria-label="RGB matrix coefficients">
+            <thead><tr><th scope="col">Output</th><th scope="col">R in</th><th scope="col">G in</th><th scope="col">B in</th><th scope="col">Offset</th></tr></thead>
+            <tbody id="matrix-grid"></tbody>
+          </table>
+          <p id="command-help">Paste a SurfaceFlinger 1015 command or copy one to run in a terminal.</p>
+          <textarea id="command" aria-labelledby="command-heading" aria-describedby="command-help" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <div class="actions secondary">
+            <button type="button" id="command-paste">Paste</button>
+            <button type="button" id="command-copy">Copy command</button>
+          </div>
+          <button type="button" id="command-run" class="editor-run">Run command</button>
+          <div class="actions secondary">
+            <button type="button" id="revert">Revert to boot matrix</button>
+            <button type="button" id="reset">Reset and clear boot matrix</button>
+          </div>
+          <p id="matrix-status" role="status"></p>
+        </div>
+      </details>
+      <details>
+        <summary>Custom presets</summary>
+        <div class="details-content">
+          <div class="field">
+            <input id="preset-name" type="text" aria-label="Preset name" placeholder="Preset name" maxlength="40">
+            <button type="button" id="preset-save" disabled>Save staged matrix</button>
+          </div>
+          <select id="preset-list" aria-label="Saved preset"></select>
+          <div class="actions preset-actions">
+            <button type="button" id="preset-load" disabled>Load</button>
+            <button type="button" id="preset-apply" disabled>Apply preset</button>
+            <button type="button" id="preset-delete" disabled>Delete</button>
+          </div>
+          <p id="preset-status" role="status"></p>
+          <details class="transfer">
+            <summary>Import or export JSON</summary>
+            <div class="details-content">
+              <label for="preset-json">Preset JSON</label>
+              <textarea id="preset-json" rows="4" spellcheck="false" autocapitalize="off"></textarea>
+              <label for="preset-file">JSON file in Downloads</label>
+              <div class="field">
+                <select id="preset-file"><option value="">Choose a JSON file</option></select>
+                <button type="button" id="import-find">Find files</button>
+              </div>
+              <div class="actions">
+                <button type="button" id="import-review">Review import</button>
+                <button type="button" id="export-json">Export JSON</button>
+              </div>
+              <div id="import-review-panel" hidden>
+                <ul id="import-changes"></ul>
+                <button type="button" id="import-confirm">Confirm import</button>
+              </div>
+              <p id="transfer-status" role="status"></p>
+            </div>
+          </details>
+        </div>
+      </details>
+      <details>
+        <summary>Display test patterns</summary>
+        <div class="details-content">
+          <label for="test-pattern">Pattern</label>
+          <select id="test-pattern">
+            <option value="black">Near black</option>
+            <option value="grey">Grayscale</option>
+            <option value="white">Near white</option>
+          </select>
+          <div id="test-swatches" role="list" aria-label="Reference RGB values"></div>
+        </div>
+      </details>
+      <details id="app-profiles">
+        <summary>Per-app profiles</summary>
+        <div class="details-content">
+          <p>Assign a grade to start app switching. DCC restores default colour when you leave an assigned app.</p>
+          <button type="button" id="apps-toggle" aria-pressed="false">Enable app profiles</button>
+          <label for="app-package">Android package name</label>
+          <div class="field">
+            <input id="app-package" placeholder="com.example.app" autocapitalize="off" spellcheck="false">
+            <button type="button" id="app-find">Find apps</button>
+          </div>
+          <select id="installed-apps" aria-label="Installed apps" hidden></select>
+          <label for="app-preset">Grade to assign</label>
+          <select id="app-preset"></select>
+          <button type="button" id="app-assign">Assign to app</button>
+          <label for="app-list">Assigned apps</label>
+          <div class="field">
+            <select id="app-list"></select>
+            <button type="button" id="app-remove" disabled>Remove</button>
+          </div>
+          <p id="app-status" role="status"></p>
+        </div>
+      </details>
+    </section>
+
+    <section class="glass boot-settings" aria-label="Startup grade">
+      <button type="button" id="save">Save to boot</button>
+      <p id="boot-status" role="status"></p>
+    </section>
+  </main>
+  <footer class="dock" aria-label="Apply colour grade">
+    <p id="status" role="status" aria-live="polite"></p>
+    <div class="actions compare-actions" role="group" aria-label="Compare before and after">
+      <button type="button" id="compare-before" aria-pressed="false">Before</button>
+      <button type="button" id="compare-after" aria-pressed="false">After</button>
+    </div>
+    <div id="trial-controls" class="actions" hidden>
+      <button type="button" id="trial-cancel">Revert</button>
+      <button type="button" id="trial-keep" class="primary">Keep for session</button>
+    </div>
+    <div class="actions" id="apply-controls">
+      <button type="button" id="preview">Preview · 10s</button>
+      <button type="button" id="apply" class="primary">Apply</button>
+    </div>
+  </footer>
+</body>
+</html>
