@@ -9,7 +9,7 @@
 
 DCC is a KernelSU Next module by **sailin0037** for grading the display on rooted Snapdragon Android devices. Adjust contrast, black floor, saturation, colour temperature and RGB gain, then compare the result against default colour before applying it.
 
-**[Download DCC for KernelSU Next](https://github.com/sailin0037/dcc-snapdragon/releases/latest/download/DCC_1v.zip)** · [Installation](#install) · [Adaptive tone mapping](#adaptive-tone-mapping) · [Architecture](#architecture) · [Build from source](#build-from-source)
+**[Download DCC for KernelSU Next](https://github.com/sailin0037/dcc-snapdragon/releases/latest/download/DCC_1v.zip)** · [Installation](#install) · [Adaptive tone mapping](#adaptive-tone-mapping) · [Benchmarks](#benchmarks) · [Architecture](#architecture) · [Build from source](#build-from-source)
 
 ## Install
 
@@ -97,6 +97,28 @@ With CATM off and a steady mid-brightness scene, **Check sampling** can also tes
 On the POCO F7 running HyperOS `OS3.0.303.0.WOLCNXM`, the display composer returned `UNSUPPORTED` for hardware histograms. Region brightness drove global and per-app profiles, blocked manual matrix writes while active, and restored the manual grade when disabled. Kelvin preview, timed rollback, grade replay and preset transfers also passed on that phone.
 
 The same F7 preserved the base matrix’s RGB gains while adapting, released the sampler on sleep, and started a fresh region session on wake. A temporary black-floor offset test on an unchanged scene returned the same median before, during and after the offset change. On this firmware and sampling path, the tested DCC matrix did not feed back into region brightness.
+
+## Benchmarks
+
+Measured during live BGMI gameplay on a POCO F7 (Snapdragon 8s Gen 4) running HyperOS `OS3.0.303.0.WOLCNXM`. DCC build 14 used SurfaceFlinger region brightness. The active CATM run used BGMI’s **OLED Deep Black** rule for three 8-second windows.
+
+| Metric with CATM active | Result |
+| --- | ---: |
+| Rust daemon CPU | 0.46% of one core |
+| SurfaceFlinger sampling thread CPU | 0.61% of one core |
+| Mean interval between sampled frame presents | 8.37 ms |
+| Sampled frame intervals over 20 ms | 0 / 374 |
+
+A separate experiment alternated between one and two regions for three 8-second windows per setup. DCC v1 ships with one region.
+
+| Sampling experiment | One region | Two regions |
+| --- | ---: | ---: |
+| SurfaceFlinger sampling thread CPU | 0.56% of one core | 0.68% of one core |
+| RenderEngine thread group CPU | 0.36% of one core | 0.37% of one core |
+| Mean interval between sampled frame presents | 8.55 ms | 8.46 ms |
+| Sampled frame intervals over 20 ms | 0 / 374 | 1 / 374 |
+
+The CPU figures are specific to the listed process or thread group. The frame figures come from SurfaceFlinger’s recent BGMI layer timings. Both runs measure performance under the listed conditions. GPU cost, battery impact, and the frame-time difference between CATM on and off remain unmeasured.
 
 ## Architecture
 
