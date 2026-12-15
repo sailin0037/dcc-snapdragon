@@ -2,7 +2,7 @@
 set -eu
 
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-output="$source_dir/DCC_1v.zip"
+output="$source_dir/Display-colour-controller-for-Snapdragon-1.1v.zip"
 if [ "$#" -gt 0 ]; then
     output_dir=$(CDPATH= cd -- "$(dirname -- "$1")" && pwd)
     output="$output_dir/$(basename -- "$1")"

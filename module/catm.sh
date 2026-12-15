@@ -17,11 +17,13 @@ validate_catm_profile() {
 read_catm_config() {
     adaptive=off
     global_profile=-
-    if [ -s "$catm_config" ]; then read -r adaptive global_profile < "$catm_config"; fi
+adaptx=off
+    if [ -s "$catm_config" ]; then read -r adaptive global_profile adaptx < "$catm_config"; fi
+    : "${adaptx:=off}"
 }
 
 read_catm_session() {
-    [ -s "$catm_session" ] && read -r catm_token catm_scope catm_profile catm_started < "$catm_session"
+    [ -s "$catm_session" ] && read -r catm_token catm_scope catm_profile catm_started catm_speed < "$catm_session"
 }
 
 read_catm_ready() {
@@ -52,12 +54,12 @@ catm_status() {
         phase=starting
         catm_source=-
         if read_catm_ready; then phase=active; fi
-        printf '%s %s %s %s %s %s\n' "$adaptive" "$global_profile" "$phase" "$catm_scope" "$catm_profile" "${catm_source:--}"
+        printf '%s %s %s %s %s %s %s\n' "$adaptive" "$global_profile" "$phase" "$catm_scope" "$catm_profile" "${catm_source:--}" "$adaptx"
     elif [ -s "$catm_error" ]; then
-        printf '%s %s error - -\n' "$adaptive" "$global_profile"
+        printf '%s %s error - - - %s\n' "$adaptive" "$global_profile" "$adaptx"
         cat "$catm_error"
     else
-        printf '%s %s idle - -\n' "$adaptive" "$global_profile"
+        printf '%s %s idle - - - %s\n' "$adaptive" "$global_profile" "$adaptx"
     fi
 }
 
@@ -98,7 +100,7 @@ reconcile_foreground() {
 
     if [ -n "$target" ] && [ ! -f "$catm_blocked" ]; then
         validate_catm_profile "$target"
-        if read_catm_session && [ "$catm_profile" = "$target" ] && [ "$catm_scope" = "$scope" ]; then
+        if read_catm_session && [ "$catm_profile" = "$target" ] && [ "$catm_scope" = "$scope" ] && [ "$catm_speed" = "$adaptx" ]; then
             write_state "$state/foreground" "$package"
             return
         fi
@@ -109,7 +111,7 @@ reconcile_foreground() {
         token=${pending##*.}
         rm -f "$pending"
         write_state "$state/foreground" "$package"
-        write_state "$catm_session" "$token $scope $target $(uptime_seconds)"
+        write_state "$catm_session" "$token $scope $target $(uptime_seconds) $adaptx"
         printf '%s %s\n' "$token" "$target"
         return
     fi

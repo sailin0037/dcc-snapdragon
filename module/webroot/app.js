@@ -773,8 +773,9 @@ function setManualLock(locked) {
 
 async function readCatm() {
   const [line, error] = (await rootCommand("catm-status")).split("\n");
-  const [mode, global, phase, scope, profile, source] = line.split(" ");
-  if (!["on", "off"].includes(mode) || !["idle", "starting", "active", "error"].includes(phase) ||
+  const [mode, global, phase, scope, profile, source, adaptx] = line.split(" ");
+  if (!["on", "off"].includes(mode) || !["on", "off"].includes(adaptx) ||
+      !["idle", "starting", "active", "error"].includes(phase) ||
       (global !== "-" && !adaptiveProfiles.has(global)) ||
       ((phase === "active" || phase === "starting") &&
         (!["app", "global"].includes(scope) || !adaptiveProfiles.has(profile)))) {
@@ -785,6 +786,9 @@ async function readCatm() {
   const label = catmEnabled ? "Disable CATM" : "Enable CATM";
   if (toggle.textContent !== label) toggle.textContent = label;
   toggle.setAttribute("aria-pressed", String(catmEnabled));
+  const adaptxToggle = element("adaptx-toggle");
+  adaptxToggle.textContent = adaptx === "on" ? "Disable AdaptX" : "Enable AdaptX";
+  adaptxToggle.setAttribute("aria-pressed", String(adaptx === "on"));
   element("catm-global").value = global;
 
   const locked = phase === "starting" || phase === "active";
@@ -810,10 +814,11 @@ function pollCatm() {
 
 function configureCatm(enabled) {
   const profile = element("catm-global").value;
+  const adaptx = element("adaptx-toggle").getAttribute("aria-pressed") === "true" ? "on" : "off";
   return run("catm-status", async () => {
     if (catmRefresh) await catmRefresh;
     try {
-      await rootCommand("catm-config " + (enabled ? "on" : "off") + " " + profile);
+      await rootCommand("catm-config " + (enabled ? "on" : "off") + " " + profile + " " + adaptx);
     } catch (error) {
       await readCatm().catch(() => {});
       throw error;
@@ -931,6 +936,11 @@ element("app-mode").addEventListener("change", () => {
 });
 element("catm-toggle").addEventListener("click", () => configureCatm(!catmEnabled));
 element("catm-global").addEventListener("change", () => configureCatm(catmEnabled));
+element("adaptx-toggle").addEventListener("click", () => {
+  const enabled = element("adaptx-toggle").getAttribute("aria-pressed") !== "true";
+  element("adaptx-toggle").setAttribute("aria-pressed", String(enabled));
+  configureCatm(catmEnabled);
+});
 element("catm-probe").addEventListener("click", () => run("catm-status", () => rootCommand("catm-probe")));
 element("catm-settings").addEventListener("toggle", pollCatm);
 element("app-remove").addEventListener("click", () => run("app-status", async () => {

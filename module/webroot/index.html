@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
-  <title>Display colour controller for Snapdragon chip (DCC)</title>
+  <title>Display colour controller for Snapdragon</title>
   <link rel="stylesheet" href="style.css">
   <script src="waves.js" defer></script>
   <script src="app.js" defer></script>
@@ -14,8 +14,8 @@
   <canvas id="waves" class="waves" aria-hidden="true"></canvas>
   <main>
     <header class="masthead">
-      <p class="identity"><strong>DCC</strong><span class="version">1v</span></p>
-      <h1>Display colour controller</h1>
+      <p class="identity"><strong>Snapdragon</strong><span class="version">1.1v</span></p>
+      <h1>Display colour controller for Snapdragon</h1>
       <p>Created by sailin0037</p>
     </header>
 
@@ -76,8 +76,10 @@
         <div class="details-content">
           <div class="field">
             <button type="button" id="catm-toggle" aria-pressed="false">Enable CATM</button>
+            <button type="button" id="adaptx-toggle" aria-pressed="false">Enable AdaptX</button>
             <button type="button" id="catm-probe">Check sampling</button>
           </div>
+          <p>AdaptX speeds up adaptive variation for gaming and uses more resources than regular adaptive mode.</p>
           <label for="catm-global">Default for unassigned apps</label>
           <select id="catm-global" data-catm-profiles>
             <option value="-">Use per-app rules only</option>
@@ -159,7 +161,7 @@
       <details id="app-profiles">
         <summary>Per-app profiles</summary>
         <div class="details-content">
-          <p>Assign a static grade or an adaptive profile. On exit DCC restores the manual grade or applies the next app’s rule.</p>
+          <p>Assign a static grade or an adaptive profile. On exit, the module restores the manual grade or applies the next app’s rule.</p>
           <button type="button" id="apps-toggle" aria-pressed="false">Enable app profiles</button>
           <label for="app-package">Android package name</label>
           <div class="field">

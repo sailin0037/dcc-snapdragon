@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
-const PERIOD: Duration = Duration::from_millis(50);
+const REGULAR_PERIOD: Duration = Duration::from_millis(50);
+const ADAPTX_PERIOD: Duration = Duration::from_millis(20);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop(_: libc::c_int) {
@@ -78,7 +79,7 @@ impl Sampling {
         }
     }
 
-    fn sample(&mut self) -> Result<Option<f32>> {
+    fn sample(&mut self, period: Duration) -> Result<Option<f32>> {
         match self {
             Self::Histogram(sampler) => sampler.sample(recent_timestamp()?),
             Self::Region { sampler, checked } => {
@@ -86,7 +87,7 @@ impl Sampling {
                     sampler.refresh_bounds()?;
                     *checked = Instant::now();
                 }
-                Ok(sampler.sample(PERIOD))
+                Ok(sampler.sample(period))
             }
         }
     }
@@ -109,7 +110,7 @@ fn probe(directory: &Path) -> Result<()> {
     let mut sampling = Sampling::open()?;
     let mut started = Instant::now();
     while !STOPPING.load(Ordering::Relaxed) {
-        let reading = sampling.sample();
+        let reading = sampling.sample(REGULAR_PERIOD);
         if matches!(sampling, Sampling::Histogram(_)) && reading.is_err() {
             sampling = sampling.use_region()?;
             started = Instant::now();
@@ -130,7 +131,7 @@ fn probe(directory: &Path) -> Result<()> {
         } else if started.elapsed() > Duration::from_secs(3) {
             return Err("SurfaceFlinger returned no region brightness samples. Keep the display awake and try again.".into());
         }
-        thread::sleep(PERIOD);
+        thread::sleep(REGULAR_PERIOD);
     }
     Err("Display sampling check stopped".into())
 }
@@ -289,7 +290,7 @@ impl Session<'_> {
         result.map_err(|error| format!("Cannot publish adaptive state ({error})").into())
     }
 
-    fn adapt(&self, profile: &Profile) -> Result<()> {
+    fn adapt(&self, profile: &Profile, period: Duration) -> Result<()> {
         let lease = lock_file(&self.directory.join(".catm-sampler-lock"))?;
         let mut acquired = false;
         for _ in 0..40 {
@@ -300,7 +301,7 @@ impl Session<'_> {
                 acquired = true;
                 break;
             }
-            thread::sleep(PERIOD);
+            thread::sleep(period);
         }
         if !acquired {
             return Err("The display sampler is busy".into());
@@ -320,8 +321,8 @@ impl Session<'_> {
         let mut next = last_sample;
         let mut received = false;
         while self.current() {
-            next += PERIOD;
-            let sample = sampling.sample();
+            next += period;
+            let sample = sampling.sample(period);
             let now = Instant::now();
             if matches!(sampling, Sampling::Histogram(_))
                 && (sample.is_err()
@@ -337,7 +338,7 @@ impl Session<'_> {
             let mut update = None;
             let first_sample = !received;
             if let Some(reading) = sample? {
-                let periods = now.duration_since(last_sample).as_secs_f32() / PERIOD.as_secs_f32();
+                let periods = now.duration_since(last_sample).as_secs_f32() / period.as_secs_f32();
                 last_sample = now;
                 received = true;
                 let density = match sampling {
@@ -418,7 +419,7 @@ pub fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [mode, state] if mode == "probe" => probe(Path::new(state)),
-        [mode, state, token, module, id] if mode == "run" => {
+        [mode, state, token, module, id, speed] if mode == "run" => {
             if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
                 return Err("Invalid adaptive session token".into());
             }
@@ -432,7 +433,14 @@ pub fn run() -> Result<()> {
                 token,
                 module: Path::new(module),
             }
-            .adapt(profile)
+            .adapt(
+                profile,
+                if speed == "on" {
+                    ADAPTX_PERIOD
+                } else {
+                    REGULAR_PERIOD
+                },
+            )
         }
         _ => Err("Expected probe or an adaptive session".into()),
     }

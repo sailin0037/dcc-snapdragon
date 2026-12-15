@@ -67,13 +67,13 @@ dcc_migrate() (
             rm -f "$pending"
         done
         touch "$state/.legacy-imported" || return 1
-        ui_print "- Imported previous DCC settings"
+        ui_print "- Imported previous module settings"
     fi
 
     if [ -f "$previous/module.prop" ] && [ ! -e "$previous/disable" ] &&
        grep -qx 'id=oled_display_studio' "$previous/module.prop"; then
         touch "$previous/disable" || return 1
-        ui_print "- Disabled the previous DCC module"
+        ui_print "- Disabled the previous module"
     fi
 )
 
@@ -83,7 +83,7 @@ dcc_chip_hardware=$(dcc_lower "$(getprop ro.hardware)")
 
 ui_print ""
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-ui_print "  DCC · DISPLAY COLOUR CONTROLLER"
+ui_print "  DISPLAY COLOUR CONTROLLER FOR SNAPDRAGON"
 ui_print "  $(grep_prop version "$MODPATH/module.prop")  ·  Created by $(grep_prop author "$MODPATH/module.prop")"
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 ui_print "  Vendor    ${dcc_vendor:-Not reported}"

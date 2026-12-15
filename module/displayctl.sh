@@ -240,7 +240,8 @@ case "$op" in
         exit 1
         ;;
     catm-run)
-        result=$("$catm_binary" run "$state" "$1" "$moddir" "$2" 2>&1)
+        read_catm_session
+        result=$("$catm_binary" run "$state" "$1" "$moddir" "$2" "${catm_speed:-off}" 2>&1)
         code=$?
         result=$(printf '%s\n' "${result:-Adaptive sampling stopped.}" | sed -n '1p')
         exec "$busybox" sh "$0" catm-finish "$1" "$result" "$code"
@@ -418,18 +419,19 @@ $rollback"
         catm_status
         ;;
     catm-config)
-        [ "$#" -eq 2 ] || fail 'Choose an adaptive mode and global profile.'
+        [ "$#" -eq 3 ] || fail 'Choose adaptive mode, global profile and AdaptX setting.'
         case "$1" in
             on) catm_platform ;;
             off) ;;
             *) fail 'Choose on or off for CATM.' ;;
         esac
         [ "$2" = - ] || validate_catm_profile "$2"
+        case "$3" in on|off) ;; *) fail 'Choose on or off for AdaptX.' ;; esac
         read_catm_config
-        write_state "$catm_config" "$1 $2"
+        write_state "$catm_config" "$1 $2 $3"
         rm -f "$state/foreground"
         if [ "$1" = off ] || [ "$adaptive" = off ]; then rm -f "$catm_blocked" "$catm_error"; fi
-        if [ "$1" = off ] || { read_catm_session && [ "$catm_scope" = global ] && [ "$catm_profile" != "$2" ]; }; then
+        if [ "$1" = off ] || { read_catm_session && { [ "$catm_scope" = global ] && [ "$catm_profile" != "$2" ] || [ "$catm_speed" != "$3" ]; }; }; then
             stop_catm
         fi
         ;;
